@@ -1,0 +1,74 @@
+# PLC — lector y visualizador de ladder `.smbp`
+
+Programa en **Rust** que lee proyectos de **Machine Expert Basic / SoMachine Basic** (`.smbp`, Schneider M221) y dibuja cada POU, rung y elemento del ladder en una página HTML.
+
+Esta primera etapa es **sólo lo visual**: leer el archivo y mostrar cada objeto. La simulación (evaluar el ladder ciclo a ciclo) viene después y va a reutilizar el mismo modelo.
+
+## Uso
+
+```bash
+cargo build --release
+
+# Genera proyecto.html junto al .smbp
+./target/release/smbp-view proyecto.smbp
+
+# Elegir el archivo de salida
+./target/release/smbp-view proyecto.smbp -o salida.html
+
+# Resumen por consola (POU, rungs, elementos por tipo)
+./target/release/smbp-view proyecto.smbp --info
+
+# Verifica que todas las conexiones de la grilla cierren (código de salida 2 si no)
+./target/release/smbp-view proyecto.smbp --check
+```
+
+También se puede usar como librería (`smbp::parse_file`, `smbp::render::render_rung_svg`, `smbp::html::render_project_html`).
+
+## Qué dibuja
+
+| Elemento XML | Dibujo |
+|---|---|
+| `NormalContact` / `NegatedContact` | `-\| \|-` / `-\|/\|-` |
+| `RisingEdge` / `FallingEdge` | contacto con `P` / `N` |
+| `Coil`, `SetCoil`, `ResetCoil`, `NegatedCoil` | `( )`, `(S)`, `(R)`, `(/)` |
+| `Timer` (`%TMn`) | bloque `IN` → `Q`, con tipo, preset y base de tiempo |
+| `Counter` (`%Cn`) | bloque `R, S, CU, CD` → `E, D, F`, con preset |
+| `Drum` (`%DRn`) | bloque `R, U` → `F`; la tabla de pasos queda al final de la página |
+| `Comparison` / `Operation` | caja con la expresión (`%MW2 <= 600`, `%MW0 := 5000`) |
+| `Line` / `VerticalLine` | cables y uniones (punto donde se juntan 3 ramas o más) |
+| cualquier otro tipo | caja punteada con el nombre del tipo (no se pierde nada) |
+
+Cada rung muestra su nombre, comentario, la lista de instrucciones (IL) plegable y, si las hubiera, las conexiones que no cierran. Al pasar el mouse por un elemento se ve su operando, símbolo y comentario.
+
+## Cómo se interpreta la grilla
+
+Cada rung es una grilla de filas × 11 columnas (columna 0 junto al riel izquierdo, columna 10 para las salidas).
+
+- `Row` / `Column` es la celda **ancla** del elemento. Los bloques y las cajas ocupan más celdas: `Timer` 2×2, `Counter` 2×4, `Drum` 2×2, `Comparison` y `Operation` 2×1.
+- `ChosenConnection` marca hacia dónde se conecta el elemento:
+  - `Left`: recibe lo que sale de la columna anterior (o el riel si está en la columna 0).
+  - `Right`: su salida sigue hacia la columna siguiente.
+  - `Up` / `Down`: su **nodo de salida** (el borde derecho) se une con el del elemento de arriba / abajo en la misma columna de salida. Así se arman las ramas en paralelo (OR).
+- En un bloque, `Left` / `Right` significan «algún pin de entrada / salida está conectado», no necesariamente el primero. Los pines se leen por fila: el pin `k` está en la fila `Row + k`.
+
+Esto se verificó contra dos proyectos reales (37 rungs): todas las conexiones cierran (`--check`) y el dibujo coincide con la lista de instrucciones de cada rung.
+
+## Estructura
+
+```
+src/model.rs    modelo (Project, Pou, Rung, Element), geometría y validación de la grilla
+src/parser.rs   XML -> modelo (roxmltree); acepta BOM UTF-8 y UTF-16
+src/render.rs   un rung -> SVG
+src/html.rs     proyecto completo -> HTML autocontenido (modo claro/oscuro)
+src/main.rs     CLI smbp-view
+tests/          tests con fixtures mínimos incluidos en el código
+```
+
+Un único crate de dependencia: `roxmltree`.
+
+## Pendiente
+
+- Simulación (evaluar rungs, temporizadores, contadores y tambor) — la lógica y los cálculos irán en Rust.
+- Subrutinas (`Subroutines`) y otros bloques de la M221 (PID, registros de desplazamiento, etc.): hoy se leen como «tipo desconocido» si aparecen en un rung, pero sólo se verificaron los 13 tipos que hay en los proyectos de ejemplo.
+- `FallingEdge` y `NegatedCoil` están previstos por analogía con `RisingEdge` y `Coil`, pero todavía no aparecieron en ningún archivo real.
+- Compilar a WebAssembly para usar el lector dentro del simulador web.
