@@ -1,0 +1,16 @@
+[package]
+name = "smbp-ladder"
+version = "0.1.0"
+edition = "2021"
+description = "Lector y visualizador de programas ladder .smbp (Machine Expert Basic / SoMachine Basic)"
+
+[lib]
+name = "smbp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "smbp-view"
+path = "src/main.rs"
+
+[dependencies]
+roxmltree = "0.20"
