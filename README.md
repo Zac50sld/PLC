@@ -1,8 +1,8 @@
-# PLC — lector y visualizador de ladder `.smbp`
+# PLC — lector, visualizador y simulador de ladder `.smbp`
 
-Programa en **Rust** que lee proyectos de **Machine Expert Basic / SoMachine Basic** (`.smbp`, Schneider M221) y dibuja cada POU, rung y elemento del ladder en una página HTML.
+Programa en **Rust** que lee proyectos de **Machine Expert Basic / SoMachine Basic** (`.smbp`, Schneider M221), dibuja cada POU, rung y elemento del ladder en una página HTML y lo **simula** scan a scan.
 
-Esta primera etapa es **sólo lo visual**: leer el archivo y mostrar cada objeto. La simulación (evaluar el ladder ciclo a ciclo) viene después y va a reutilizar el mismo modelo.
+Dos herramientas sobre el mismo modelo: `smbp-view` (visual) y `smbp-sim` (simulación por guion).
 
 ## Uso
 
@@ -22,7 +22,7 @@ cargo build --release
 ./target/release/smbp-view proyecto.smbp --check
 ```
 
-También se puede usar como librería (`smbp::parse_file`, `smbp::render::render_rung_svg`, `smbp::html::render_project_html`).
+También se puede usar como librería (`smbp::parse_file`, `smbp::render::render_rung_svg`, `smbp::html::render_project_html`, `smbp::Simulator`).
 
 ## Qué dibuja
 
@@ -53,6 +53,20 @@ Cada rung es una grilla de filas × 11 columnas (columna 0 junto al riel izquier
 
 Esto se verificó contra dos proyectos reales (37 rungs): todas las conexiones cierran (`--check`) y el dibujo coincide con la lista de instrucciones de cada rung.
 
+## Simulador
+
+```bash
+./target/release/smbp-sim proyecto.smbp examples/bomba1.txt --errores
+echo "run 30s
+dump" | ./target/release/smbp-sim proyecto.smbp -
+```
+
+El guion es texto con comandos: `set %I0.0 1`, `run 2s` (ms, s, min), `scan 3`, `print %TM0.V`, `expect %Q0.0 = 1`, `dump`, `scanms 10`. Sale con código 2 si algún `expect` falla; `--errores` lista operandos o expresiones que no se entendieron.
+
+Cómo ejecuta: cada rung se evalúa como flujo de energía sobre la grilla (izquierda a derecha; las ramas verticales se unen con OR), en el orden de los POU, y las bobinas escriben la memoria al instante (un rung ve lo que escribieron los anteriores). Incluye contactos normales/negados/de flanco, bobinas normal/set/reset, comparaciones y operaciones (`:=`, `INC`, `DEC`, `+ - * / MOD`, `AND/OR/XOR`, `ABS`, `SQRT`, `SHL/SHR/ROL/ROR`), temporizadores TON/TOF/TP, contadores (`R, S, CU, CD` → `E, D, F`) y tambor. Palabras `%MW` ajustadas a 16 bits y `%MD` a 32. Bits de sistema: `%S0/%S1/%S13` (primer scan) y relojes `%S4/%S5/%S6/%S7`.
+
+Probado con el rung «Bomba 1» del proyecto de ejemplo (`examples/bomba1.txt`); los 31 rungs de ese proyecto se ejecutan sin operandos ni expresiones desconocidas.
+
 ## Estructura
 
 ```
@@ -61,6 +75,12 @@ src/parser.rs   XML -> modelo (roxmltree); acepta BOM UTF-8 y UTF-16
 src/render.rs   un rung -> SVG
 src/html.rs     proyecto completo -> HTML autocontenido (modo claro/oscuro)
 src/main.rs     CLI smbp-view
+src/memory.rs   operandos (%I, %M, %MW, %TM0.V...) y memoria
+src/expr.rs     expresiones de Comparison / Operation
+src/blocks.rs   lógica de temporizador, contador y tambor
+src/sim.rs      motor de scan
+src/script.rs   guion de texto para el simulador
+src/sim_main.rs CLI smbp-sim
 tests/          tests con fixtures mínimos incluidos en el código
 ```
 
@@ -68,7 +88,8 @@ Un único crate de dependencia: `roxmltree`.
 
 ## Pendiente
 
-- Simulación (evaluar rungs, temporizadores, contadores y tambor) — la lógica y los cálculos irán en Rust.
+- Simulación: reales (`%MF`), contadores rápidos `%HSC`, PWM/PLS, mensajes `%MSG`, entradas/salidas analógicas con escalado y la imagen de E/S al inicio/fin del scan.
+- Mostrar la energía de cada rung (`Simulator::rung_nodes`) en el HTML, en vivo.
 - Subrutinas (`Subroutines`) y otros bloques de la M221 (PID, registros de desplazamiento, etc.): hoy se leen como «tipo desconocido» si aparecen en un rung, pero sólo se verificaron los 13 tipos que hay en los proyectos de ejemplo.
 - `FallingEdge` y `NegatedCoil` están previstos por analogía con `RisingEdge` y `Coil`, pero todavía no aparecieron en ningún archivo real.
 - Compilar a WebAssembly para usar el lector dentro del simulador web.

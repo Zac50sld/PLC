@@ -1,0 +1,14 @@
+# Escenario del rung "Bomba 1" del proyecto de bombeo con variador:
+# con la fase OK (%I0.0), %M5 y el contactor auxiliar (%I0.3), el TON %TM0 (3 s) activa %M7.
+set %I0.0 1
+set %I0.1 0
+set %I0.3 1
+set %M5 1
+run 2s
+expect %TM0.Q = 0
+print %TM0.V
+run 1.5s
+expect %TM0.Q = 1
+expect %M7 = 1
+expect %M8 = 0
+print %TM0.V %M7 %M8
