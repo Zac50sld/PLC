@@ -1,4 +1,4 @@
-//! Lector y visualizador de programas ladder `.smbp`
+//! Lector, visualizador y simulador de programas ladder `.smbp`
 //! (Machine Expert Basic / SoMachine Basic, Schneider M221).
 //!
 //! Capas:
@@ -6,11 +6,20 @@
 //! - [`model`]: POU, rungs, elementos, conexiones y validación de la grilla
 //! - [`render`]: un rung -> SVG
 //! - [`html`]: proyecto completo -> página HTML autocontenida
+//! - [`sim`]: simulador que ejecuta el ladder scan a scan
+//!   (con [`memory`], [`expr`] y [`blocks`] como piezas)
+//! - [`script`]: guion de texto para manejar el simulador
 
+pub mod blocks;
+pub mod expr;
 pub mod html;
+pub mod memory;
 pub mod model;
 pub mod parser;
 pub mod render;
+pub mod script;
+pub mod sim;
 
 pub use model::*;
 pub use parser::{parse_bytes, parse_file, parse_str, ParseError};
+pub use sim::Simulator;
