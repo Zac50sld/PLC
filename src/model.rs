@@ -302,7 +302,7 @@ impl Rung {
 
         for e in &self.elements {
             let oc = e.out_col();
-            let name = e.display_text();
+            let name = format!("{} (fila {}, columna {})", e.display_text(), e.row, e.col);
 
             // Un destino/origen válido es un elemento anclado en la columna
             // contigua que acepte la conexión, o un pin de bloque (fila distinta
@@ -321,7 +321,10 @@ impl Rung {
                     && match occ.get(&(row, e.col - 1)) {
                         Some(&j) => {
                             let s = &self.elements[j];
-                            s.out_col() == e.col - 1 && (s.row != row || s.conn.right)
+                            // Un bloque (temporizador, contador, tambor) alimenta por sus pines de
+                            // salida aunque no traiga `Right` (pasa en rungs MULTIFB).
+                            s.out_col() == e.col - 1
+                                && (s.row != row || s.conn.right || s.kind.is_block())
                         }
                         None => false,
                     }
