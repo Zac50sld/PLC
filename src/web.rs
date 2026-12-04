@@ -1,0 +1,536 @@
+//! Simulación en el navegador: un servidor HTTP local (sólo `std`) que ejecuta el
+//! [`Simulator`] en tiempo real y sirve la página del ladder con una tabla de
+//! entradas, las salidas y los enlaces salida -> entrada.
+//!
+//! Endpoints: `GET /` (página), `GET /api/info` (E/S y símbolos, estático),
+//! `GET /api/state` (estado vivo), `POST /api/set?a=%I0.0&v=1`,
+//! `POST /api/link?out=%Q0.1&in=%I0.3`, `POST /api/unlink?...` y
+//! `POST /api/ctl?cmd=pause|play|reset|speed&v=N`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::expr::Env;
+use crate::html::render_project_html;
+use crate::model::*;
+use crate::sim::Simulator;
+
+const CSS: &str = include_str!("web/live.css");
+const JS: &str = include_str!("web/live.js");
+
+/// Una entrada o salida digital del controlador.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IoPoint {
+    pub address: String,
+    pub symbol: Option<String>,
+    pub comment: Option<String>,
+}
+
+/// Lee las entradas y salidas digitales configuradas en el XML (incluye módulos de expansión).
+pub fn read_io(xml: &str) -> (Vec<IoPoint>, Vec<IoPoint>) {
+    let Ok(doc) = roxmltree::Document::parse(xml) else {
+        return (vec![], vec![]);
+    };
+    let pick = |tag: &str| -> Vec<IoPoint> {
+        doc.descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == tag)
+            .filter_map(|n| {
+                let t = |name: &str| {
+                    n.children()
+                        .find(|c| c.is_element() && c.tag_name().name() == name)
+                        .and_then(|c| c.text())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                };
+                Some(IoPoint {
+                    address: t("Address")?,
+                    symbol: t("Symbol"),
+                    comment: t("Comment"),
+                })
+            })
+            .collect()
+    };
+    (pick("DiscretInput"), pick("DiscretOutput"))
+}
+
+/// Si el XML no trae la configuración de E/S, se usan las que aparecen en los rungs.
+fn used_io(project: &Project) -> (Vec<IoPoint>, Vec<IoPoint>) {
+    let mut ins: BTreeMap<(u32, u32), IoPoint> = BTreeMap::new();
+    let mut outs: BTreeMap<(u32, u32), IoPoint> = BTreeMap::new();
+    for p in &project.pous {
+        for r in &p.rungs {
+            for e in &r.elements {
+                let Some(d) = &e.descriptor else { continue };
+                for (prefix, map) in [("%I", &mut ins), ("%Q", &mut outs)] {
+                    if let Some(rest) = d.strip_prefix(prefix) {
+                        if let Some((a, b)) = rest.split_once('.') {
+                            if let (Ok(a), Ok(b)) = (a.parse(), b.parse()) {
+                                map.entry((a, b)).or_insert(IoPoint {
+                                    address: d.clone(),
+                                    symbol: e.symbol.clone(),
+                                    comment: e.comment.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (ins.into_values().collect(), outs.into_values().collect())
+}
+
+pub struct Response {
+    pub status: u16,
+    pub ctype: &'static str,
+    pub body: String,
+}
+
+impl Response {
+    fn json(body: String) -> Self {
+        Response { status: 200, ctype: "application/json; charset=utf-8", body }
+    }
+    fn ok() -> Self {
+        Self::json("{\"ok\":true}".into())
+    }
+    fn err(status: u16, msg: &str) -> Self {
+        Response { status, ctype: "application/json; charset=utf-8", body: format!("{{\"error\":{}}}", js(msg)) }
+    }
+}
+
+/// Estado completo de la simulación en vivo.
+pub struct Live {
+    project: Project,
+    sim: Simulator,
+    manual: BTreeMap<String, bool>,
+    links: Vec<(String, String)>,
+    paused: bool,
+    speed: u32,
+    acc_ms: f64,
+    inputs: Vec<IoPoint>,
+    outputs: Vec<IoPoint>,
+    symbols: BTreeMap<String, String>,
+    page: String,
+}
+
+impl Live {
+    /// `xml` es el texto del `.smbp` (para leer la configuración de E/S); si es `None`, se
+    /// deducen las E/S de los rungs.
+    pub fn new(project: Project, source: &str, xml: Option<&str>) -> Self {
+        let (mut inputs, mut outputs) = xml.map(read_io).unwrap_or_default();
+        if inputs.is_empty() && outputs.is_empty() {
+            (inputs, outputs) = used_io(&project);
+        }
+        let mut symbols = BTreeMap::new();
+        for p in &project.pous {
+            for r in &p.rungs {
+                for e in &r.elements {
+                    if let (Some(d), Some(s)) = (&e.descriptor, &e.symbol) {
+                        symbols.entry(d.clone()).or_insert(s.clone());
+                    }
+                }
+            }
+        }
+        for p in inputs.iter().chain(outputs.iter()) {
+            if let Some(s) = &p.symbol {
+                symbols.insert(p.address.clone(), s.clone());
+            }
+        }
+        let page = inject(render_project_html(&project, source));
+        Live {
+            sim: Simulator::new(project.clone()),
+            project,
+            manual: BTreeMap::new(),
+            links: Vec::new(),
+            paused: false,
+            speed: 1,
+            acc_ms: 0.0,
+            inputs,
+            outputs,
+            symbols,
+            page,
+        }
+    }
+
+    pub fn sim(&self) -> &Simulator {
+        &self.sim
+    }
+
+    pub fn inputs(&self) -> &[IoPoint] {
+        &self.inputs
+    }
+
+    pub fn outputs(&self) -> &[IoPoint] {
+        &self.outputs
+    }
+
+    fn apply_inputs(&mut self) {
+        let vals: Vec<(String, bool)> = self
+            .inputs
+            .iter()
+            .map(|p| {
+                let m = self.manual.get(&p.address).copied().unwrap_or(false);
+                let l = self.links.iter().any(|(o, i)| i == &p.address && self.sim.bit(o));
+                (p.address.clone(), m || l)
+            })
+            .collect();
+        for (a, v) in vals {
+            let _ = self.sim.write(&a, v as i64);
+        }
+    }
+
+    /// Avanza la simulación `real_ms` milisegundos de tiempo real (por la velocidad elegida).
+    pub fn advance(&mut self, real_ms: f64) {
+        if self.paused {
+            return;
+        }
+        self.acc_ms += real_ms * self.speed as f64;
+        let step = self.sim.scan_ms as f64;
+        let mut n = 0;
+        while self.acc_ms >= step && n < 500 {
+            self.apply_inputs();
+            self.sim.scan();
+            self.acc_ms -= step;
+            n += 1;
+        }
+        if n == 500 {
+            self.acc_ms = 0.0;
+        }
+    }
+
+    fn reset(&mut self) {
+        self.sim = Simulator::new(self.project.clone());
+        self.acc_ms = 0.0;
+    }
+
+    pub fn handle(&mut self, path: &str, query: &str) -> Response {
+        let q = params(query);
+        let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+        match path {
+            "/" | "/index.html" => Response {
+                status: 200,
+                ctype: "text/html; charset=utf-8",
+                body: self.page.clone(),
+            },
+            "/favicon.ico" => Response { status: 204, ctype: "text/plain", body: String::new() },
+            "/api/info" => Response::json(self.info_json()),
+            "/api/state" => Response::json(self.state_json()),
+            "/api/set" => {
+                let a = get("a");
+                if !self.inputs.iter().any(|p| p.address == a) {
+                    return Response::err(400, "entrada desconocida");
+                }
+                self.manual.insert(a.to_string(), get("v") == "1");
+                Response::ok()
+            }
+            "/api/link" => {
+                let (o, i) = (get("out"), get("in"));
+                if !self.outputs.iter().any(|p| p.address == o)
+                    || !self.inputs.iter().any(|p| p.address == i)
+                {
+                    return Response::err(400, "salida o entrada desconocida");
+                }
+                let l = (o.to_string(), i.to_string());
+                if !self.links.contains(&l) {
+                    self.links.push(l);
+                }
+                Response::ok()
+            }
+            "/api/unlink" => {
+                let l = (get("out").to_string(), get("in").to_string());
+                self.links.retain(|x| x != &l);
+                Response::ok()
+            }
+            "/api/ctl" => {
+                match get("cmd") {
+                    "pause" => self.paused = true,
+                    "play" => self.paused = false,
+                    "reset" => self.reset(),
+                    "speed" => match get("v").parse::<u32>() {
+                        Ok(v) if (1..=1000).contains(&v) => self.speed = v,
+                        _ => return Response::err(400, "velocidad inválida"),
+                    },
+                    _ => return Response::err(400, "comando desconocido"),
+                }
+                Response::ok()
+            }
+            _ => Response::err(404, "no encontrado"),
+        }
+    }
+
+    fn info_json(&self) -> String {
+        let io = |v: &[IoPoint]| {
+            v.iter()
+                .map(|p| {
+                    format!(
+                        "{{\"a\":{},\"s\":{},\"c\":{}}}",
+                        js(&p.address),
+                        js(p.symbol.as_deref().unwrap_or("")),
+                        js(p.comment.as_deref().unwrap_or(""))
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let syms = self
+            .symbols
+            .iter()
+            .map(|(k, v)| format!("{}:{}", js(k), js(v)))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"inputs\":[{}],\"outputs\":[{}],\"symbols\":{{{}}}}}",
+            io(&self.inputs),
+            io(&self.outputs),
+            syms
+        )
+    }
+
+    pub fn state_json(&self) -> String {
+        let mut s = String::new();
+        let _ = write!(
+            s,
+            "{{\"t\":{},\"scans\":{},\"paused\":{},\"speed\":{},\"in\":[",
+            self.sim.time_ms, self.sim.scans, self.paused, self.speed
+        );
+        let ins: Vec<String> = self
+            .inputs
+            .iter()
+            .map(|p| {
+                let m = self.manual.get(&p.address).copied().unwrap_or(false);
+                let l = self.links.iter().any(|(o, i)| i == &p.address && self.sim.bit(o));
+                format!("[{},{},{}]", m as u8, l as u8, self.sim.bit(&p.address) as u8)
+            })
+            .collect();
+        s.push_str(&ins.join(","));
+        s.push_str("],\"out\":[");
+        let outs: Vec<String> = self
+            .outputs
+            .iter()
+            .map(|p| (self.sim.bit(&p.address) as u8).to_string())
+            .collect();
+        s.push_str(&outs.join(","));
+        s.push_str("],\"links\":[");
+        let links: Vec<String> = self
+            .links
+            .iter()
+            .map(|(o, i)| format!("[{},{}]", js(o), js(i)))
+            .collect();
+        s.push_str(&links.join(","));
+        s.push_str("],\"mem\":[");
+        let mem: Vec<String> = self
+            .sim
+            .mem
+            .dump()
+            .into_iter()
+            .filter(|(k, _)| !k.starts_with("%I") && !k.starts_with("%Q"))
+            .map(|(k, v)| format!("[{},{}]", js(&k), v))
+            .collect();
+        s.push_str(&mem.join(","));
+        s.push_str("],\"tm\":[");
+        let tms: Vec<String> = self
+            .project
+            .timers
+            .iter()
+            .map(|t| {
+                let st = self.sim.timer_state(&t.address);
+                let pr = self.sim.read(&format!("{}.P", t.address)).unwrap_or(0);
+                format!(
+                    "[{},{},{},{}]",
+                    js(&t.address),
+                    st.map(|x| x.value).unwrap_or(0),
+                    pr,
+                    st.map(|x| x.q).unwrap_or(false) as u8
+                )
+            })
+            .collect();
+        s.push_str(&tms.join(","));
+        s.push_str("],\"ct\":[");
+        let cts: Vec<String> = self
+            .project
+            .counters
+            .iter()
+            .map(|c| {
+                let st = self.sim.counter_state(&c.address);
+                let pr = self.sim.read(&format!("{}.P", c.address)).unwrap_or(0);
+                format!(
+                    "[{},{},{},{}]",
+                    js(&c.address),
+                    st.map(|x| x.value).unwrap_or(0),
+                    pr,
+                    st.map(|x| x.d).unwrap_or(false) as u8
+                )
+            })
+            .collect();
+        s.push_str(&cts.join(","));
+        s.push_str("],\"rungs\":{");
+        let mut rungs: Vec<String> = Vec::new();
+        for (pi, pou) in self.project.pous.iter().enumerate() {
+            for r in &pou.rungs {
+                if let Some(nodes) = self.sim.rung_nodes(pi, r.index) {
+                    let mut on: Vec<&(usize, usize)> =
+                        nodes.iter().filter(|(_, v)| **v).map(|(k, _)| k).collect();
+                    on.sort();
+                    let list: Vec<String> =
+                        on.iter().map(|(r, c)| format!("\"{r},{c}\"")).collect();
+                    rungs.push(format!("\"{}-{}\":[{}]", pi, r.index, list.join(",")));
+                }
+            }
+        }
+        s.push_str(&rungs.join(","));
+        s.push_str("},\"errors\":[");
+        let errs: Vec<String> = self.sim.errors.iter().map(|e| js(e)).collect();
+        s.push_str(&errs.join(","));
+        s.push_str("]}");
+        s
+    }
+}
+
+fn inject(page: String) -> String {
+    let page = page.replacen("</style>", &format!("{CSS}</style>"), 1);
+    page.replacen(
+        "</main></body></html>",
+        &format!("</main><aside id=\"live\"></aside><script>{JS}</script></body></html>"),
+        1,
+    )
+}
+
+/// Cadena JSON con escapes.
+pub fn js(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+pub fn url_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < b.len() => {
+                let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok();
+                match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                    Some(v) => {
+                        out.push(v);
+                        i += 2;
+                    }
+                    None => out.push(b'%'),
+                }
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn params(q: &str) -> HashMap<String, String> {
+    q.split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| match p.split_once('=') {
+            Some((k, v)) => (url_decode(k), url_decode(v)),
+            None => (url_decode(p), String::new()),
+        })
+        .collect()
+}
+
+// --- servidor --------------------------------------------------------------
+
+/// Levanta el servidor y el reloj de simulación. Bloquea hasta que falle el `accept`.
+pub fn serve(live: Arc<Mutex<Live>>, listener: TcpListener) {
+    {
+        let l = live.clone();
+        thread::spawn(move || {
+            let mut last = Instant::now();
+            loop {
+                thread::sleep(Duration::from_millis(5));
+                let now = Instant::now();
+                let dt = now.duration_since(last).as_secs_f64() * 1000.0;
+                last = now;
+                l.lock().unwrap_or_else(|e| e.into_inner()).advance(dt);
+            }
+        });
+    }
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        let l = live.clone();
+        thread::spawn(move || handle_conn(stream, l));
+    }
+}
+
+fn handle_conn(mut stream: TcpStream, live: Arc<Mutex<Live>>) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 2048];
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < 16 * 1024 {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or("");
+    let mut parts = first.split_whitespace();
+    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
+    // Sólo se atiende a páginas servidas desde localhost (evita DNS rebinding).
+    let host_ok = lines
+        .find(|l| l.to_ascii_lowercase().starts_with("host:"))
+        .map(|l| {
+            let h = l[5..].trim().to_ascii_lowercase();
+            h.starts_with("127.0.0.1") || h.starts_with("localhost")
+        })
+        .unwrap_or(false);
+    let resp = if !host_ok {
+        Response::err(403, "host no permitido")
+    } else if method != "GET" && method != "POST" {
+        Response::err(405, "método no permitido")
+    } else {
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        live.lock().unwrap_or_else(|e| e.into_inner()).handle(path, query)
+    };
+    let reason = match resp.status {
+        200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        _ => "Error",
+    };
+    let head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        resp.status,
+        reason,
+        resp.ctype,
+        resp.body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(resp.body.as_bytes());
+}
+
+/// Texto del XML si el archivo es UTF-8 (con o sin BOM).
+pub fn xml_text(bytes: &[u8]) -> Option<String> {
+    let b = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8(b.to_vec()).ok()
+}
