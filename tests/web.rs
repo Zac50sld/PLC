@@ -1,0 +1,155 @@
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+
+use smbp::web::{js, read_io, serve, url_decode, Live};
+use smbp::*;
+
+fn ent(kind: &str, col: usize, conn: &str, desc: Option<&str>) -> String {
+    let d = desc
+        .map(|d| format!("<Descriptor>{d}</Descriptor>"))
+        .unwrap_or_default();
+    format!(
+        "<LadderEntity><ElementType>{kind}</ElementType>{d}<Row>0</Row><Column>{col}</Column>\
+         <ChosenConnection>{conn}</ChosenConnection></LadderEntity>"
+    )
+}
+
+/// Rung: contacto -> líneas -> bobina.
+fn rung(contact: &str, coil: &str) -> String {
+    let mut e = ent("NormalContact", 0, "Left, Right", Some(contact));
+    for c in 1..=9 {
+        e += &ent("Line", c, "Left, Right", None);
+    }
+    e += &ent("Coil", 10, "Left", Some(coil));
+    format!("<RungEntity><LadderElements>{e}</LadderElements></RungEntity>")
+}
+
+/// %I0.0 -> %Q0.0  y  %I0.1 -> %M0, con E/S configuradas.
+fn xml() -> String {
+    format!(
+        "<ProjectDescriptor><Name>t</Name><SoftwareConfiguration><Pous><ProgramOrganizationUnits>\
+         <Name>P</Name><Rungs>{}{}</Rungs></ProgramOrganizationUnits></Pous></SoftwareConfiguration>\
+         <HardwareConfiguration><Plc><Cpu>\
+         <DigitalInputs><DiscretInput><Address>%I0.0</Address><Symbol>START</Symbol></DiscretInput>\
+         <DiscretInput><Address>%I0.1</Address></DiscretInput></DigitalInputs>\
+         <DigitalOutputs><DiscretOutput><Address>%Q0.0</Address><Symbol>MOTOR &amp; co</Symbol></DiscretOutput></DigitalOutputs>\
+         </Cpu></Plc></HardwareConfiguration></ProjectDescriptor>",
+        rung("%I0.0", "%Q0.0"),
+        rung("%I0.1", "%M0")
+    )
+}
+
+fn live() -> Live {
+    let x = xml();
+    Live::new(parse_str(&x).unwrap(), "t.smbp", Some(&x))
+}
+
+#[test]
+fn lee_entradas_y_salidas_configuradas() {
+    let (i, o) = read_io(&xml());
+    assert_eq!(i.len(), 2);
+    assert_eq!(i[0].address, "%I0.0");
+    assert_eq!(i[0].symbol.as_deref(), Some("START"));
+    assert_eq!(i[1].symbol, None);
+    assert_eq!(o[0].symbol.as_deref(), Some("MOTOR & co"));
+}
+
+#[test]
+fn sin_configuracion_usa_las_e_s_de_los_rungs() {
+    let x = xml();
+    let sin_hw = x.split("<HardwareConfiguration>").next().unwrap().to_string() + "</ProjectDescriptor>";
+    let l = Live::new(parse_str(&sin_hw).unwrap(), "t", Some(&sin_hw));
+    let addrs: Vec<&str> = l.inputs().iter().map(|p| p.address.as_str()).collect();
+    assert_eq!(addrs, ["%I0.0", "%I0.1"]);
+}
+
+#[test]
+fn decodifica_y_escapa() {
+    assert_eq!(url_decode("%25I0.0"), "%I0.0");
+    assert_eq!(url_decode("a+b%20c"), "a b c");
+    assert_eq!(url_decode("100%"), "100%");
+    assert_eq!(url_decode("%zz%é"), "%zz%é");
+    assert_eq!(js("a\"b\\c\n"), "\"a\\\"b\\\\c\\n\"");
+}
+
+#[test]
+fn entrada_manual_mantenida_y_soltada() {
+    let mut l = live();
+    assert_eq!(l.handle("/api/set", "a=%25I0.0&v=1").status, 200);
+    l.advance(100.0);
+    assert!(l.sim().bit("%Q0.0"));
+    assert!(l.state_json().contains("\"in\":[[1,0,1]"));
+    l.handle("/api/set", "a=%25I0.0&v=0");
+    l.advance(50.0);
+    assert!(!l.sim().bit("%Q0.0"));
+}
+
+#[test]
+fn enlace_salida_entrada() {
+    let mut l = live();
+    l.handle("/api/set", "a=%25I0.0&v=1");
+    l.advance(100.0);
+    assert!(!l.sim().bit("%M0"), "sin enlace %I0.1 no se activa");
+    assert_eq!(l.handle("/api/link", "out=%25Q0.0&in=%25I0.1").status, 200);
+    l.advance(100.0);
+    assert!(l.sim().bit("%M0"), "%Q0.0 activa %I0.1");
+    assert!(l.state_json().contains("\"links\":[[\"%Q0.0\",\"%I0.1\"]]"));
+    l.handle("/api/unlink", "out=%25Q0.0&in=%25I0.1");
+    l.advance(100.0);
+    assert!(!l.sim().bit("%M0"));
+}
+
+#[test]
+fn rechaza_datos_invalidos() {
+    let mut l = live();
+    assert_eq!(l.handle("/api/set", "a=%25I9.9&v=1").status, 400);
+    assert_eq!(l.handle("/api/link", "out=%25I0.0&in=%25I0.1").status, 400);
+    assert_eq!(l.handle("/api/ctl", "cmd=speed&v=0").status, 400);
+    assert_eq!(l.handle("/api/ctl", "cmd=volar").status, 400);
+    assert_eq!(l.handle("/nada", "").status, 404);
+}
+
+#[test]
+fn pausa_velocidad_y_reinicio() {
+    let mut l = live();
+    l.advance(100.0);
+    assert_eq!(l.sim().scans, 10);
+    l.handle("/api/ctl", "cmd=speed&v=10");
+    l.advance(100.0);
+    assert_eq!(l.sim().scans, 110);
+    l.handle("/api/ctl", "cmd=pause");
+    l.advance(100.0);
+    assert_eq!(l.sim().scans, 110);
+    l.handle("/api/ctl", "cmd=play");
+    l.handle("/api/ctl", "cmd=reset");
+    assert_eq!(l.sim().scans, 0);
+}
+
+#[test]
+fn la_pagina_trae_el_panel_y_el_ladder() {
+    let mut l = live();
+    let r = l.handle("/", "");
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("id=\"live\"") && r.body.contains("rung-svg") && r.body.contains("/api/state"));
+}
+
+#[test]
+fn servidor_real_por_socket() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let l = Arc::new(Mutex::new(live()));
+    std::thread::spawn(move || serve(l, listener));
+
+    let get = |host: &str| {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s, "GET /api/state HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+    let ok = get(&format!("127.0.0.1:{port}"));
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+    assert!(ok.contains("{\"t\":"));
+    assert!(get("evil.com").starts_with("HTTP/1.1 403"));
+}

@@ -9,6 +9,7 @@
 //! - [`sim`]: simulador que ejecuta el ladder scan a scan
 //!   (con [`memory`], [`expr`] y [`blocks`] como piezas)
 //! - [`script`]: guion de texto para manejar el simulador
+//! - [`web`]: servidor local para simular en el navegador (entradas, salidas y enlaces)
 
 pub mod blocks;
 pub mod expr;
@@ -19,6 +20,7 @@ pub mod parser;
 pub mod render;
 pub mod script;
 pub mod sim;
+pub mod web;
 
 pub use model::*;
 pub use parser::{parse_bytes, parse_file, parse_str, ParseError};
