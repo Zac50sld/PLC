@@ -1,8 +1,10 @@
 # PLC — lector, visualizador y simulador de ladder `.smbp`
 
-Programa en **Rust** que lee proyectos de **Machine Expert Basic / SoMachine Basic** (`.smbp`, Schneider M221), dibuja cada POU, rung y elemento del ladder en una página HTML y lo **simula** scan a scan.
+Programa en **Rust** que lee proyectos de **Machine Expert Basic / SoMachine Basic** (`.smbp`, Schneider M221), dibuja cada POU, rung y elemento del ladder en una página HTML y lo **simula** scan a scan, por guion o en vivo en el navegador.
 
-Dos herramientas sobre el mismo modelo: `smbp-view` (visual) y `smbp-sim` (simulación por guion).
+Tres programas sobre el mismo modelo: `smbp-view` (visual), `smbp-sim` (simulación por guion) y `smbp-web` (simulación en vivo con entradas, salidas y enlaces).
+
+👉 Para ver **todo lo que se hizo, cómo funciona y qué falta**, leé [docs/RESUMEN.md](docs/RESUMEN.md).
 
 ## Uso
 
@@ -22,7 +24,9 @@ cargo build --release
 ./target/release/smbp-view proyecto.smbp --check
 ```
 
-También se puede usar como librería (`smbp::parse_file`, `smbp::render::render_rung_svg`, `smbp::html::render_project_html`, `smbp::Simulator`).
+En Windows, el ejecutable es `target\release\smbp-view.exe` (igual para los otros dos). Si actualizás el programa, volvé a generar el HTML: es un archivo estático.
+
+También se puede usar como librería (`smbp::parse_file`, `smbp::render::render_rung_svg`, `smbp::html::render_project_html`, `smbp::Simulator`, `smbp::web::Live`).
 
 ## Qué dibuja
 
@@ -38,7 +42,7 @@ También se puede usar como librería (`smbp::parse_file`, `smbp::render::render
 | `Line` / `VerticalLine` | cables y uniones (punto donde se juntan 3 ramas o más) |
 | cualquier otro tipo | caja punteada con el nombre del tipo (no se pierde nada) |
 
-Cada rung muestra su nombre, comentario, la lista de instrucciones (IL) plegable y, si las hubiera, las conexiones que no cierran. Al pasar el mouse por un elemento se ve su operando, símbolo y comentario.
+Cada rung muestra su nombre, comentario, la lista de instrucciones (IL) plegable y, si las hubiera, las conexiones que no cierran (con fila y columna). Al pasar el mouse por un elemento se ve su operando, símbolo y comentario.
 
 ## Cómo se interpreta la grilla
 
@@ -49,11 +53,11 @@ Cada rung es una grilla de filas × 11 columnas (columna 0 junto al riel izquier
   - `Left`: recibe lo que sale de la columna anterior (o el riel si está en la columna 0).
   - `Right`: su salida sigue hacia la columna siguiente.
   - `Up` / `Down`: su **nodo de salida** (el borde derecho) se une con el del elemento de arriba / abajo en la misma columna de salida. Así se arman las ramas en paralelo (OR).
-- En un bloque, `Left` / `Right` significan «algún pin de entrada / salida está conectado», no necesariamente el primero. Los pines se leen por fila: el pin `k` está en la fila `Row + k`.
+- En un bloque, `Left` / `Right` significan «algún pin de entrada / salida está conectado», no necesariamente el primero, y un bloque puede venir sin `Right` aunque su salida esté cableada (rungs `MULTIFB`). Los pines se leen por fila: el pin `k` está en la fila `Row + k`.
 
-Esto se verificó contra dos proyectos reales (37 rungs): todas las conexiones cierran (`--check`) y el dibujo coincide con la lista de instrucciones de cada rung.
+Esto se verificó contra proyectos reales: todas las conexiones cierran (`--check`) y el dibujo coincide con la lista de instrucciones de cada rung.
 
-## Simulador
+## Simulación por guion (`smbp-sim`)
 
 ```bash
 ./target/release/smbp-sim proyecto.smbp examples/bomba1.txt --errores
@@ -65,7 +69,22 @@ El guion es texto con comandos: `set %I0.0 1`, `run 2s` (ms, s, min), `scan 3`, 
 
 Cómo ejecuta: cada rung se evalúa como flujo de energía sobre la grilla (izquierda a derecha; las ramas verticales se unen con OR), en el orden de los POU, y las bobinas escriben la memoria al instante (un rung ve lo que escribieron los anteriores). Incluye contactos normales/negados/de flanco, bobinas normal/set/reset, comparaciones y operaciones (`:=`, `INC`, `DEC`, `+ - * / MOD`, `AND/OR/XOR`, `ABS`, `SQRT`, `SHL/SHR/ROL/ROR`), temporizadores TON/TOF/TP, contadores (`R, S, CU, CD` → `E, D, F`) y tambor. Palabras `%MW` ajustadas a 16 bits y `%MD` a 32. Bits de sistema: `%S0/%S1/%S13` (primer scan) y relojes `%S4/%S5/%S6/%S7`.
 
-Probado con el rung «Bomba 1» del proyecto de ejemplo (`examples/bomba1.txt`); los 31 rungs de ese proyecto se ejecutan sin operandos ni expresiones desconocidas.
+## Simulación en el navegador (`smbp-web`)
+
+```bash
+./target/release/smbp-web proyecto.smbp            # abre http://127.0.0.1:8080/
+./target/release/smbp-web proyecto.smbp --puerto 8081 --no-abrir
+```
+
+Levanta un servidor local (sin dependencias extra, sólo accesible desde tu computadora) y muestra el ladder en vivo con un panel a la derecha:
+
+- **Entradas**: cada entrada digital tiene un botón **Pulsar** (vale 1 mientras lo mantengas apretado) y una casilla **Fijo** (queda en 1 hasta que la destildes).
+- **Salidas**: una luz por cada salida digital.
+- **Enlaces salida → entrada**: elegí una salida y una entrada y «Conectar»; por ejemplo, que `%Q0.1` active `%I0.3`. La entrada vale 1 si está forzada a mano o si alguna salida enlazada vale 1 (con un scan de retraso).
+- Pausa, reinicio y velocidad (x1, x5, x20, x100); temporizadores y contadores con su valor; memoria en uso.
+- Los cables del ladder se pintan de verde según la energía que les llega.
+
+Las entradas y salidas se toman de la configuración de hardware del `.smbp`; si no está, de las que aparecen en los rungs.
 
 ## Estructura
 
@@ -81,7 +100,11 @@ src/blocks.rs   lógica de temporizador, contador y tambor
 src/sim.rs      motor de scan
 src/script.rs   guion de texto para el simulador
 src/sim_main.rs CLI smbp-sim
+src/web.rs      servidor local y estado en vivo
+src/web/        página en vivo (live.js, live.css)
+src/web_main.rs CLI smbp-web
 tests/          tests con fixtures mínimos incluidos en el código
+docs/           documentación (RESUMEN.md)
 ```
 
 Un único crate de dependencia: `roxmltree`.
@@ -89,7 +112,8 @@ Un único crate de dependencia: `roxmltree`.
 ## Pendiente
 
 - Simulación: reales (`%MF`), contadores rápidos `%HSC`, PWM/PLS, mensajes `%MSG`, entradas/salidas analógicas con escalado y la imagen de E/S al inicio/fin del scan.
-- Mostrar la energía de cada rung (`Simulator::rung_nodes`) en el HTML, en vivo.
-- Subrutinas (`Subroutines`) y otros bloques de la M221 (PID, registros de desplazamiento, etc.): hoy se leen como «tipo desconocido» si aparecen en un rung, pero sólo se verificaron los 13 tipos que hay en los proyectos de ejemplo.
+- Mostrar la energía en vivo también en las páginas que genera `smbp-view` (hoy sólo en `smbp-web`).
+- Subrutinas (`Subroutines`) y otros bloques de la M221 (PID, registros de desplazamiento, etc.): hoy se leen como «tipo desconocido» si aparecen en un rung, pero sólo se verificaron los tipos que hay en los proyectos de ejemplo.
 - `FallingEdge` y `NegatedCoil` están previstos por analogía con `RisingEdge` y `Coil`, pero todavía no aparecieron en ningún archivo real.
 - Compilar a WebAssembly para usar el lector dentro del simulador web.
+- Crear o editar `.smbp` (hoy sólo se leen).
