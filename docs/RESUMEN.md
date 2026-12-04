@@ -41,6 +41,15 @@ Al abrir en el navegador otro proyecto del usuario (control de bombas de agua co
 
 A pedido: poder activar entradas desde una tabla, con dos modos (pulso mientras se aprieta y fijo), y conectar salidas a entradas (por ejemplo, que `%Q0.1` active `%I0.3`). Se hizo con un servidor HTTP local escrito con la librería estándar de Rust (`web.rs`) y una página con JS/CSS propios (`src/web/`), de modo que **todos los cálculos siguen en Rust**.
 
+### Fase 5 — Revisión de continuidad (4 de diciembre, sesión corta)
+
+Una nueva sesión retomó el trabajo para continuar donde se había quedado la anterior. Qué se hizo:
+
+- Se revisó el repositorio completo en `main` (README, este resumen, historial de commits y el motor `src/sim.rs`). **No había nada a medias**: el último commit de la sesión anterior ya dejaba código, tests y documentación subidos, y `main` compila según el CI de entonces.
+- Se comprobó que `sim.rs` ya trata `FallingEdge` y `NegatedCoil` (aunque, como dice la sección 7, nunca aparecieron en archivos reales).
+- **No se modificó código Rust.** Esa sesión no tenía Rust/`cargo` instalado ni acceso a la red para bajar dependencias, así que no se podían compilar ni correr los tests. Tocar el simulador sin poder compilar habría arriesgado dejar `main` roto, que ya pasó una vez (fase 2).
+- Se actualizó este documento con la sección de próximos pasos (abajo).
+
 ## 3. Cómo se interpreta el archivo `.smbp`
 
 El `.smbp` que se leyó es un XML (`ProjectDescriptor`). Cada rung es una grilla de filas × 11 columnas (la 0 junto al riel izquierdo, la 10 para las salidas):
@@ -94,7 +103,18 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 - Si el `.smbp` fuera un ZIP en vez de XML plano, el lector avisa pero todavía no lo abre.
 - Ideas a futuro: compilar a WebAssembly para usar el lector en el simulador web, poder editar o crear `.smbp` (requiere conservar todo el XML original para no perder la configuración de hardware) y mostrar el ladder en vivo también en `smbp-view`.
 
-## 8. Mapa de archivos
+## 8. Próximos pasos sugeridos (ordenados)
+
+Pensados para una sesión que **sí pueda compilar** (`cargo build && cargo test`) antes de subir nada:
+
+1. **Imagen de E/S del scan**: leer todas las entradas al inicio del scan y escribir las salidas al final, como hace el controlador real. Hoy las bobinas escriben al instante; es el cambio con más impacto en la fidelidad. Ojo con los enlaces salida → entrada de `smbp-web`, que hoy ya tienen un scan de retraso.
+2. **Abrir `.smbp` en formato ZIP** (hoy el lector sólo avisa).
+3. **Control manual de entradas analógicas** en la tabla de `smbp-web`, con el escalado de la configuración de hardware.
+4. **Números reales `%MF`** en `memory.rs` y `expr.rs`.
+5. **Energía en vivo en `smbp-view`**, reutilizando el coloreado que ya existe en `smbp-web`.
+6. Conseguir un `.smbp` que use `FallingEdge`/`NegatedCoil` para confirmar su XML real y agregar un fixture de prueba.
+
+## 9. Mapa de archivos
 
 ```
 src/model.rs      modelo de datos, geometría y validación de la grilla
