@@ -1,7 +1,6 @@
 //! Tests de elementos que todavía no aparecieron en archivos reales
 //! (`FallingEdge`, `NegatedCoil`) y del `ResetCoil`, con fixtures mínimos.
 
-use smbp::expr::Env;
 use smbp::*;
 
 fn ent(kind: &str, row: usize, col: usize, conn: &str, desc: Option<&str>) -> String {
@@ -40,7 +39,7 @@ fn flanco_descendente_conduce_un_solo_scan() {
     assert!(!s.bit("%M0"), "subir no dispara un flanco descendente");
     s.write("%I0.0", 0).unwrap();
     s.scan();
-    assert!(s.bit("%M0), "al bajar dispara");
+    assert!(s.bit("%M0"), "al bajar dispara");
     s.write("%M0", 0).unwrap();
     s.scan();
     assert!(!s.bit("%M0"), "no vuelve a disparar mientras sigue en 0");
@@ -70,6 +69,6 @@ fn bobina_reset_solo_actua_con_energia() {
     assert!(s.bit("%M0"), "sin energía no toca el bit");
     s.write("%I0.1", 1).unwrap();
     s.scan();
-    assert!(!s.bit("%M0));
+    assert!(!s.bit("%M0"), "con energía lo baja");
     assert!(s.errors.is_empty(), "{:?}", s.errors);
 }
