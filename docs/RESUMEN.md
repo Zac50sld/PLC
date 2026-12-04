@@ -1,0 +1,117 @@
+# Resumen de lo hecho hasta ahora
+
+Este documento cuenta, en orden, qué se construyó en este repositorio, cómo funciona por dentro, qué errores aparecieron y cómo se corrigieron, qué está verificado y qué falta. Complementa al [README](../README.md), que es la guía de uso.
+
+## 1. Qué es esto
+
+Un conjunto de programas en **Rust** que trabajan con archivos `.smbp` de **Machine Expert Basic / SoMachine Basic** (controladores Schneider M221, por ejemplo el TM200CE24T):
+
+| Programa | Para qué sirve |
+|---|---|
+| `smbp-view` | Lee un `.smbp` y genera una página HTML con todos los POU y rungs dibujados (contactos, bobinas, temporizadores, contadores, tambor, comparaciones, operaciones). También resume el proyecto (`--info`) y revisa que las conexiones de la grilla cierren (`--check`). |
+| `smbp-sim` | Simula el programa scan a scan, manejado por un guion de texto (`set`, `run`, `expect`, `dump`...). Sirve para probar un programa sin escribir Rust. |
+| `smbp-web` | Levanta un servidor local y abre el navegador con el ladder **en vivo**: tabla de entradas (pulsador y fijo), tabla de salidas, enlaces salida → entrada, y los cables se pintan según la energía de cada rung. |
+
+Todos comparten la misma librería (`smbp`), así que lo que se ve, lo que se revisa y lo que se simula sale del mismo modelo del programa.
+
+**Lo que NO hace:** no crea ni edita archivos `.smbp`; sólo los lee. Tampoco se conecta a un controlador real.
+
+## 2. Cronología
+
+### Fase 1 — Lector y visualizador (2 de diciembre)
+
+1. Se analizaron dos proyectos exportados en XML (un ejemplo con todos los tipos de bloque y un proyecto de bombeo con variador) para entender cómo guarda Machine Expert Basic el ladder.
+2. Se escribió el modelo de datos (`model.rs`), el parser XML (`parser.rs`, con la única dependencia `roxmltree`), el dibujo SVG de cada rung (`render.rs`) y la página HTML completa (`html.rs`), más la CLI `smbp-view`.
+3. Se dibujó cada rung y se comparó con su lista de instrucciones (IL) para comprobar que el dibujo y la lógica coinciden.
+
+### Fase 2 — Simulador (3 de diciembre)
+
+El trabajo se repartió en dos tandas:
+
+- **Primera tanda** (PR #1, "Simulador"): memoria y operandos (`memory.rs`), parser y evaluador de expresiones de `Comparison`/`Operation` (`expr.rs`) y la lógica de temporizadores TON/TOF/TP, contadores y tambor (`blocks.rs`). Esa tanda se cortó antes de subir el motor, y `main` quedó sin compilar porque `lib.rs` declaraba módulos que no existían.
+- **Segunda tanda**: se completaron `sim.rs` (el motor de scan), `script.rs` (guiones de prueba) y `sim_main.rs` (el programa `smbp-sim`), con tests de comportamiento y un ejemplo (`examples/bomba1.txt`). Con eso `main` volvió a compilar.
+
+Se probó contra el proyecto real: el rung «Bomba 1» (temporizador `%TM0` de 3 s) se comporta como esperado y los 31 rungs corren sin operandos ni expresiones desconocidas.
+
+### Fase 3 — Corrección del validador (3 de diciembre)
+
+Al abrir en el navegador una versión del proyecto con rungs `MULTIFB`, dos rungs mostraban «Conexiones sin cerrar» aunque el ladder estaba bien. La causa estaba en el validador (ver sección 5). Se corrigió, y además los avisos ahora indican fila y columna.
+
+### Fase 4 — Simulación en el navegador (3–4 de diciembre)
+
+A pedido: poder activar entradas desde una tabla, con dos modos (pulso mientras se aprieta y fijo), y conectar salidas a entradas (por ejemplo, que `%Q0.1` active `%I0.3`). Se hizo con un servidor HTTP local escrito con la librería estándar de Rust (`web.rs`) y una página con JS/CSS propios (`src/web/`), de modo que **todos los cálculos siguen en Rust**.
+
+## 3. Cómo se interpreta el archivo `.smbp`
+
+El `.smbp` que se leyó es un XML (`ProjectDescriptor`). Cada rung es una grilla de filas × 11 columnas (la 0 junto al riel izquierdo, la 10 para las salidas):
+
+- `Row`/`Column` es la celda **ancla** de cada elemento. Los bloques y cajas ocupan más celdas: `Timer` 2×2, `Counter` 2×4, `Drum` 2×2, `Comparison` y `Operation` 2×1.
+- `ChosenConnection` indica hacia dónde se conecta: `Left` (recibe de la columna anterior o del riel), `Right` (su salida sigue a la derecha) y `Up`/`Down` (su nodo de salida, el borde derecho, se une con el de la fila de arriba/abajo; así se arman las ramas en paralelo).
+- En los bloques, los pines se leen por fila: temporizador `IN`→`Q`; contador `R, S, CU, CD`→`E, D, F`; tambor `R, U`→`F`. El pin `k` está en la fila `Row + k`.
+- La configuración de cada bloque (preset, base de tiempo, tipo) está en las secciones `Timers`, `Counters` y `Drums`, no en el rung.
+
+Esta interpretación se dedujo de los archivos, no de documentación oficial: se verificó comparando contra las listas de instrucciones y con la validación de conexiones (`--check`).
+
+## 4. Cómo funciona por dentro
+
+### Simulación (`sim.rs`)
+
+- Cada rung se evalúa como **flujo de energía** sobre la grilla, columna por columna. Cada nodo de salida vale verdadero si le llega energía; los nodos unidos por tramos verticales forman una rama en paralelo y se combinan con OR.
+- Los POU y rungs se ejecutan en orden; las bobinas escriben la memoria al instante, así que un rung ve lo que escribieron los anteriores dentro del mismo scan.
+- Elementos soportados: contactos normales, negados y de flanco; bobinas normal, set, reset y negada; comparaciones y operaciones (`:=`, `INC`, `DEC`, `+ - * / MOD`, `AND/OR/XOR`, `ABS`, `SQRT`, desplazamientos); temporizadores TON/TOF/TP; contadores; tambor.
+- Las palabras `%MW` se ajustan a 16 bits y las `%MD` a 32. Bits de sistema: `%S0`, `%S1`, `%S13` (primer scan) y los relojes `%S4`, `%S5`, `%S6`, `%S7` como ondas cuadradas.
+- Por defecto cada scan avanza 10 ms de tiempo simulado.
+
+### Simulación web (`web.rs` + `src/web/`)
+
+- Un hilo avanza la simulación en **tiempo real** (con velocidades x1, x5, x20 y x100) y otro atiende HTTP. Escucha sólo en `127.0.0.1` y rechaza pedidos cuyo `Host` no sea local.
+- Las entradas y salidas digitales se leen de la configuración de hardware del `.smbp`; si no está, se deducen de los rungs.
+- **Pulsar**: la entrada vale 1 mientras mantengas el botón apretado. **Fijo**: queda en 1 hasta que destildes la casilla.
+- **Enlaces**: una entrada vale 1 si está forzada a mano **o** si alguna salida enlazada a ella vale 1. El enlace tiene un scan de retraso, como un cableado real.
+- Los cables se pintan según la energía de su nodo, así se ve hasta dónde llega la energía y dónde se corta.
+
+## 5. Errores encontrados y cómo se resolvieron
+
+| Qué pasó | Causa | Solución |
+|---|---|---|
+| El validador marcaba conexiones sin cerrar en contadores y tambor. | Se suponía que `Left`/`Right` de un bloque se referían al pin de la primera fila. En realidad significan «algún pin de entrada/salida está conectado» (el tambor se alimenta por `U`, fila 1). | El validador y el dibujo ahora revisan cada pin por su fila. |
+| Dos rungs `MULTIFB` mostraban «Conexiones sin cerrar» (`%TM4` y `%TM6`). | En esos rungs el temporizador viene con `Left` y sin `Right`, aunque su salida `Q` está cableada. El validador exigía el `Right`. | Un bloque alimenta por sus pines de salida aunque no traiga `Right`. Hay tests de regresión. Los avisos ahora dicen fila y columna. |
+| El primer guion de prueba del simulador no activaba `%TM0`. | No era un error del simulador: otro rung escribe `%M22` en cada scan y pisaba la entrada forzada. | Se usó `%M5`, que sólo cambia por sus propias condiciones. |
+| Un HTML «seguro viejo» seguía mostrando el aviso ya corregido. | El `.html` es un archivo estático: no cambia al actualizar el programa. | Hay que volver a generarlo con `smbp-view` después de actualizar. |
+
+## 6. Qué está verificado
+
+- **46 tests automáticos** pasan (`cargo test`): lector, validación de grilla, dibujo, memoria, expresiones, bloques, simulación (enclavamiento, TON, contador, comparación/operación, flanco), guion, API web, enlaces y un servidor real por socket. GitHub Actions los corre en cada cambio.
+- Contra **dos proyectos reales** (37 rungs en total) todas las conexiones cierran y el dibujo coincide con la lista de instrucciones de cada rung. Una tercera versión del proyecto de bombeo (30 rungs) y un proyecto de un amigo también se abrieron correctamente en la computadora del usuario.
+- La página en vivo se probó en un navegador real: pulsar mientras se mantiene, fijo, enlaces y coloreado de cables, sin errores de consola.
+
+## 7. Límites conocidos y pendientes
+
+- **No se comparó contra el simulador oficial ni contra un controlador real.** Todo se verificó con los archivos de ejemplo y con tests propios; conviene contrastar proyectos importantes con Machine Expert Basic.
+- Tipos de elemento nunca vistos en archivos reales: `FallingEdge` y `NegatedCoil` están previstos por analogía. Otros bloques de la M221 (PID, registros de desplazamiento, etc.) y las subrutinas se muestran como «tipo desconocido» y el simulador avisa que no los soporta.
+- No está simulado: números reales (`%MF`), contadores rápidos `%HSC`, PWM/PLS, mensajes `%MSG`, entradas/salidas analógicas con escalado, ni la imagen de E/S al inicio y fin del scan (las salidas se escriben al instante).
+- Las E/S de la tabla son las digitales; las analógicas no tienen todavía control manual.
+- Si el `.smbp` fuera un ZIP en vez de XML plano, el lector avisa pero todavía no lo abre.
+- Ideas a futuro: compilar a WebAssembly para usar el lector en el simulador web, poder editar o crear `.smbp` (requiere conservar todo el XML original para no perder la configuración de hardware) y mostrar el ladder en vivo también en `smbp-view`.
+
+## 8. Mapa de archivos
+
+```
+src/model.rs      modelo de datos, geometría y validación de la grilla
+src/parser.rs     XML -> modelo (acepta BOM UTF-8 y UTF-16)
+src/render.rs     un rung -> SVG
+src/html.rs       proyecto completo -> HTML autocontenido
+src/main.rs       programa smbp-view
+src/memory.rs     operandos (%I, %M, %MW, %TM0.V...) y memoria
+src/expr.rs       expresiones de Comparison / Operation
+src/blocks.rs     temporizador, contador y tambor
+src/sim.rs        motor de scan
+src/script.rs     guion de texto para el simulador
+src/sim_main.rs   programa smbp-sim
+src/web.rs        servidor local y estado en vivo
+src/web/          página en vivo (live.js, live.css)
+src/web_main.rs   programa smbp-web
+tests/            tests de lectura, simulación, bloques MULTIFB y web
+examples/         guion de ejemplo para smbp-sim
+.github/          integración continua (cargo test)
+```
