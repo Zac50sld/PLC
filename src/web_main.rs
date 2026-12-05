@@ -73,6 +73,9 @@ fn main() -> ExitCode {
         live.inputs().len(),
         live.outputs().len()
     );
+    for l in live.analog_summary() {
+        println!("analógica {l}");
+    }
 
     let listener = match TcpListener::bind(("127.0.0.1", port)) {
         Ok(l) => l,

@@ -172,3 +172,30 @@ fn entradas_analogicas_se_detectan_y_se_escriben() {
     assert!(l.state_json().contains("\"ain\":[7500]"), "{}", l.state_json());
     assert!(l.state_json().contains("\"aout\":[0]"));
 }
+
+#[test]
+fn rango_analogico_se_lee_de_la_configuracion() {
+    use smbp::web::read_analog_ranges;
+    let cfg = "<AnalogInputs>\
+        <AnalogIO><Address>%IW0.100</Address><Type>0 - 10 V</Type><Minimum>0</Minimum><Maximum>1000</Maximum></AnalogIO>\
+        <AnalogIO><Address>%IW0.101</Address><Scope>Customized</Scope><MinValue>100</MinValue><MaxValue>900</MaxValue></AnalogIO>\
+        <AnalogIO><Address>%QW0.100</Address><Minimum>0</Minimum><Maximum>5000</Maximum></AnalogIO>\
+        <AnalogIO><Address>%IW0.102</Address><Minimum>50</Minimum><Maximum>10</Maximum></AnalogIO>\
+        </AnalogInputs>";
+    let x = xml().replace("</HardwareConfiguration>", &format!("{cfg}</HardwareConfiguration>"));
+    let r = read_analog_ranges(&x);
+    assert_eq!(r.get("%IW0.100"), Some(&(0, 1000)));
+    assert_eq!(r.get("%IW0.101"), Some(&(100, 900)));
+    assert_eq!(r.get("%QW0.100"), Some(&(0, 5000)));
+    assert_eq!(r.get("%IW0.102"), None, "mín > máx se ignora");
+
+    let mut l = Live::new(parse_str(&x).unwrap(), "t.smbp", Some(&x));
+    let info = l.handle("/api/info", "").body;
+    assert!(info.contains("\"min\":0,\"max\":1000"), "{info}");
+    assert_eq!(l.handle("/api/analog", "a=%25IW0.100&v=1000").status, 200);
+    assert_eq!(l.handle("/api/analog", "a=%25IW0.100&v=1001").status, 400);
+    assert_eq!(l.handle("/api/analog", "a=%25IW0.101&v=50").status, 400);
+    // Sin tocar el deslizador, la entrada arranca en su mínimo.
+    l.advance(100.0);
+    assert!(l.state_json().contains("\"ain\":[1000,100,0]"), "{}", l.state_json());
+}

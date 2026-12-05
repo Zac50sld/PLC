@@ -122,21 +122,22 @@
     if ((info.ain || []).length) {
       const ta = el('table');
       info.ain.forEach((p) => {
-        const num = el('span', { className: 'small', textContent: '0' });
-        const sl = el('input', { type: 'range', min: 0, max: 10000, step: 10, value: 0 });
+        const num = el('span', { className: 'small', textContent: String(p.min) });
+        const lo = p.min, hi = p.max;
+        const sl = el('input', { type: 'range', min: lo, max: hi, step: hi - lo > 2000 ? 10 : 1, value: lo });
         sl.oninput = () => post('/api/analog', { a: p.a, v: sl.value });
         ui.ainVals.push(num);
         ta.append(el('tr', {}, el('td', {}, label(p.a, p.s)), el('td', {}, sl), el('td', {}, num)));
       });
       panel.append(el('h2', { textContent: 'Entradas analógicas' }), ta,
-        el('div', { className: 'small', textContent: 'Valor crudo 0 a 10000 (0 a 10 V en un módulo de 0-10 V).' }));
+        el('div', { className: 'small', textContent: 'Valor crudo dentro del rango configurado en el .smbp (si no está, 0 a 10000).' }));
     }
     if ((info.aout || []).length) {
       const tq = el('table');
       info.aout.forEach((p) => {
         const num = el('span', { textContent: '0' });
         ui.aoutVals.push(num);
-        tq.append(el('tr', {}, el('td', {}, label(p.a, p.s)), el('td', {}, num)));
+        tq.append(el('tr', {}, el('td', {}, label(p.a, p.s)), el('td', {}, num), el('td', { className: 'small', textContent: p.min + ' a ' + p.max })));
       });
       panel.append(el('h2', { textContent: 'Salidas analógicas' }), tq);
     }
