@@ -51,6 +51,16 @@ Una nueva sesión retomó el trabajo donde lo dejó la anterior. Qué se hizo:
 - **Advertencia importante:** esa sesión no tenía Rust ni `cargo`, así que los tres tests se escribieron **sin compilarlos ni correrlos**. Los subió directo a `main`. Lo primero que hay que hacer es mirar el resultado de GitHub Actions: si falla algo, puede ser un error del test (por ejemplo, de sintaxis) o un bug real del parser/simulador (por ejemplo, que no reconozca el `ElementType` `FallingEdge` o `NegatedCoil`).
 - Quedó además una rama `tests-elementos-extra` con una versión anterior de los mismos tests; es redundante y se puede borrar.
 
+### Fase 6 — Verificación con compilador y entradas analógicas (5 de diciembre)
+
+Una sesión que **sí tenía Rust** (cargo 1.75) retomó el trabajo:
+
+- **Se compiló y corrió todo `main`**: `cargo test` pasa completo (50 tests). Esto confirma que los 3 tests de la fase 5 (`FallingEdge`, `NegatedCoil`, `ResetCoil`) compilan y pasan: el simulador ya manejaba esos elementos. Sigue pendiente verificarlos contra un `.smbp` real.
+- **Entradas y salidas analógicas** (paso 3 de los próximos pasos, sin escalado): `web.rs` detecta las direcciones `%IW<n>.<m>` y `%QW<n>.<m>` buscándolas en operandos y expresiones de los rungs y en el texto del XML. Nuevo pedido `POST /api/analog?a=%IW0.100&v=5000` (valor crudo de 0 a 10000; fuera de rango o dirección desconocida devuelve 400); el valor se escribe en la memoria en cada scan. `/api/info` y `/api/state` incluyen `ain` y `aout`, y la página muestra un deslizador por entrada analógica y el valor de cada salida analógica.
+- Test nuevo `entradas_analogicas_se_detectan_y_se_escriben` en `tests/web.rs`.
+- **No se probó en un navegador real**: sólo se comprobó la sintaxis del JS y la API por test. El rango 0–10000 es una suposición razonable para un módulo de 0–10 V, no un dato leído de la configuración de hardware.
+- Si el repositorio recibe cambios de otra sesión mientras se trabaja, conviene hacer `git pull` antes de editar `docs/RESUMEN.md`: esta sesión descubrió que su copia local estaba desactualizada.
+
 ## 3. Cómo se interpreta el archivo `.smbp`
 
 El `.smbp` que se leyó es un XML (`ProjectDescriptor`). Cada rung es una grilla de filas × 11 columnas (la 0 junto al riel izquierdo, la 10 para las salidas):
@@ -92,16 +102,16 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 ## 6. Qué está verificado
 
 - **46 tests automáticos** pasaron (`cargo test`) hasta la fase 4: lector, validación de grilla, dibujo, memoria, expresiones, bloques, simulación (enclavamiento, TON, contador, comparación/operación, flanco), guion, API web, enlaces y un servidor real por socket. GitHub Actions los corre en cada cambio.
-- Los **3 tests de la fase 5** (`tests/elementos_extra.rs`) **no están verificados**: se escribieron sin compilador. Hay que confirmar el resultado en GitHub Actions.
+- Los **3 tests de la fase 5** (`tests/elementos_extra.rs`) se compilaron y pasaron en la fase 6. Con la prueba analógica, `cargo test` suma **50 tests** en verde (a mano, no en GitHub Actions: conviene mirar también el resultado del CI).
 - Contra **dos proyectos reales** (37 rungs en total) todas las conexiones cierran y el dibujo coincide con la lista de instrucciones de cada rung. Otro proyecto del usuario (control de bombas de agua, 7 POU y 30 rungs) y uno de un amigo también se abrieron correctamente en su computadora.
 - La página en vivo se probó en un navegador real: pulsar mientras se mantiene, fijo, enlaces y coloreado de cables, sin errores de consola.
 
 ## 7. Límites conocidos y pendientes
 
 - **No se comparó contra el simulador oficial ni contra un controlador real.** Todo se verificó con los archivos de ejemplo y con tests propios; conviene contrastar proyectos importantes con Machine Expert Basic.
-- Tipos de elemento nunca vistos en archivos reales: `FallingEdge` y `NegatedCoil` están previstos por analogía (y ahora tienen tests con fixtures mínimos, pendientes de confirmar en el CI). Otros bloques de la M221 (PID, registros de desplazamiento, etc.) y las subrutinas se muestran como «tipo desconocido» y el simulador avisa que no los soporta.
+- Tipos de elemento nunca vistos en archivos reales: `FallingEdge` y `NegatedCoil` están previstos por analogía (y tienen tests con fixtures mínimos que pasan, pero no se vieron en un archivo real). Otros bloques de la M221 (PID, registros de desplazamiento, etc.) y las subrutinas se muestran como «tipo desconocido» y el simulador avisa que no los soporta.
 - No está simulado: números reales (`%MF`), contadores rápidos `%HSC`, PWM/PLS, mensajes `%MSG`, entradas/salidas analógicas con escalado, ni la imagen de E/S al inicio y fin del scan (las salidas se escriben al instante).
-- Las E/S de la tabla son las digitales; las analógicas no tienen todavía control manual.
+- Las entradas analógicas tienen deslizador (0–10000 crudo) pero sin escalado según la configuración del módulo, y no hay enlace salida analógica → entrada analógica.
 - Si el `.smbp` fuera un ZIP en vez de XML plano, el lector avisa pero todavía no lo abre.
 - Ideas a futuro: compilar a WebAssembly para usar el lector en el simulador web, poder editar o crear `.smbp` (requiere conservar todo el XML original para no perder la configuración de hardware) y mostrar el ladder en vivo también en `smbp-view`.
 
@@ -109,9 +119,9 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 
 Pensados para una sesión que **sí pueda compilar** (`cargo build && cargo test`) antes de subir nada:
 
-1. **Confirmar el CI** del commit de la fase 5 y arreglar lo que falle en `tests/elementos_extra.rs`.
+1. **Probar la página en un navegador real** (deslizadores analógicos) y mirar el resultado de GitHub Actions.
 2. **Abrir `.smbp` en formato ZIP** (hoy el lector sólo avisa).
-3. **Control manual de entradas analógicas** en la tabla de `smbp-web`, con el escalado de la configuración de hardware.
+3. **Escalado de las analógicas** según la configuración de hardware del `.smbp` y enlace salida analógica → entrada analógica.
 4. **Números reales `%MF`** en `memory.rs` y `expr.rs`.
 5. **Energía en vivo en `smbp-view`**, reutilizando el coloreado que ya existe en `smbp-web`.
 6. Conseguir un `.smbp` real que use `FallingEdge`/`NegatedCoil` para confirmar su XML.
