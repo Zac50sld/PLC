@@ -8,9 +8,9 @@ Un conjunto de programas en **Rust** que trabajan con archivos `.smbp` de **Mach
 
 | Programa | Para qué sirve |
 |---|---|
-| `smbp-view` | Lee un `.smbp` y genera una página HTML con todos los POU y rungs dibujados (contactos, bobinas, temporizadores, contadores, tambor, comparaciones, operaciones). También resume el proyecto (`--info`) y revisa que las conexiones de la grilla cierren (`--check`). |
+| `smbp-view` | Lee un `.smbp` y genera una página HTML con todos los POU y rungs dibujados (contactos, bobinas, temporizadores, contadores, tambor, comparaciones, operaciones). También resume el proyecto (`--info`) y revisa que las conexiones de la grilla cierren (`--check`). **Es un HTML estático: no simula.** |
 | `smbp-sim` | Simula el programa scan a scan, manejado por un guion de texto (`set`, `run`, `expect`, `dump`...). Sirve para probar un programa sin escribir Rust. |
-| `smbp-web` | Levanta un servidor local y abre el navegador con el ladder **en vivo**: tabla de entradas (pulsador y fijo), tabla de salidas, enlaces salida → entrada, y los cables se pintan según la energía de cada rung. |
+| `smbp-web` | Levanta un servidor local y abre el navegador con el ladder **en vivo**: tabla de entradas (pulsador y fijo), deslizadores de entradas analógicas, tabla de salidas, enlaces salida → entrada, y los cables se pintan según la energía de cada rung. **Es el que se usa para simular.** |
 
 Todos comparten la misma librería (`smbp`), así que lo que se ve, lo que se revisa y lo que se simula sale del mismo modelo del programa.
 
@@ -55,10 +55,13 @@ Una nueva sesión retomó el trabajo donde lo dejó la anterior. Qué se hizo:
 
 Una sesión que **sí tenía Rust** (cargo 1.75) retomó el trabajo:
 
-- **Se compiló y corrió todo `main`**: `cargo test` pasa completo (50 tests). Esto confirma que los 3 tests de la fase 5 (`FallingEdge`, `NegatedCoil`, `ResetCoil`) compilan y pasan: el simulador ya manejaba esos elementos. Sigue pendiente verificarlos contra un `.smbp` real.
-- **Entradas y salidas analógicas** (paso 3 de los próximos pasos, sin escalado): `web.rs` detecta las direcciones `%IW<n>.<m>` y `%QW<n>.<m>` buscándolas en operandos y expresiones de los rungs y en el texto del XML. Nuevo pedido `POST /api/analog?a=%IW0.100&v=5000` (valor crudo de 0 a 10000; fuera de rango o dirección desconocida devuelve 400); el valor se escribe en la memoria en cada scan. `/api/info` y `/api/state` incluyen `ain` y `aout`, y la página muestra un deslizador por entrada analógica y el valor de cada salida analógica.
-- Test nuevo `entradas_analogicas_se_detectan_y_se_escriben` en `tests/web.rs`.
-- **Probado en un navegador real** (Chromium con Playwright) con un proyecto mínimo: una comparación `%IW0.100 > 5000` que enciende `%Q0.0`. Al mover el deslizador por encima de 5000 se muestra el valor, el rung se energiza y la salida se enciende; al bajarlo se apaga. Sin errores de consola. No se probó todavía con el proyecto real de bombeo con variador. El rango 0–10000 es una suposición razonable para un módulo de 0–10 V, no un dato leído de la configuración de hardware.
+- **Se compiló y corrió todo `main`**: `cargo test` pasa completo. Esto confirma que los 3 tests de la fase 5 (`FallingEdge`, `NegatedCoil`, `ResetCoil`) compilan y pasan: el simulador ya manejaba esos elementos. Sigue pendiente verificarlos contra un `.smbp` real.
+- **Entradas y salidas analógicas**: `web.rs` detecta las direcciones `%IW<n>.<m>` y `%QW<n>.<m>` buscándolas en operandos y expresiones de los rungs y en el texto del XML. Nuevo pedido `POST /api/analog?a=%IW0.100&v=5000`; el valor se escribe en la memoria en cada scan. `/api/info` y `/api/state` incluyen `ain` y `aout`, y la página muestra un deslizador por entrada analógica y el valor de cada salida analógica.
+- **Rango configurado en el `.smbp`**: el usuario cargó su proyecto real de bombeo con variador, que tiene entradas 0–10 V con mínimo 0 y máximo 1000 y una salida de 0–5 V con rango 0–5000, y el deslizador llegaba hasta 10000. Ahora `read_analog_ranges` busca, para cada dirección `%IW`/`%QW`, el elemento XML que la contiene y toma los valores de sus elementos hijos cuyo nombre contiene `min` y `max`. El deslizador, la validación de `/api/analog` (400 fuera de rango) y el valor inicial (el mínimo) usan ese rango; si no se encuentra, vale 0 a 10000. `/api/info` ahora trae `min` y `max` de cada analógica, y la tabla de salidas analógicas muestra el rango.
+- **`smbp-web` imprime al iniciar una línea por analógica** con su rango y si vino del `.smbp` o es el valor por defecto (por ejemplo `analógica %IW0.100: 0 a 1000 (del .smbp)`). Sirve para comprobar de un vistazo si se leyó bien.
+- **Qué no se pudo verificar:** la lectura del rango se probó con XML de prueba armado con los nombres `Minimum`/`Maximum` y `MinValue`/`MaxValue`; no se vio el `.smbp` real, así que los nombres exactos de etiqueta que usa Machine Expert Basic son una suposición. Si la línea de inicio dice «por defecto, no se encontró en el .smbp», hay que mirar el XML real y ajustar `read_analog_ranges`.
+- Tests nuevos: `entradas_analogicas_se_detectan_y_se_escriben` y `rango_analogico_se_lee_de_la_configuracion` en `tests/web.rs`. En total `cargo test` pasa 51 tests (a mano, no se miró GitHub Actions).
+- **Probado en un navegador real** (Chromium con Playwright) con un proyecto mínimo: una comparación `%IW0.100 > 5000` que enciende `%Q0.0`. Al mover el deslizador por encima de 5000 se muestra el valor, el rung se energiza y la salida se enciende; al bajarlo se apaga. Sin errores de consola. Además, el usuario confirmó que la simulación anda con su proyecto real de bombeo.
 - Si el repositorio recibe cambios de otra sesión mientras se trabaja, conviene hacer `git pull` antes de editar `docs/RESUMEN.md`: esta sesión descubrió que su copia local estaba desactualizada.
 
 ## 3. Cómo se interpreta el archivo `.smbp`
@@ -98,20 +101,22 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 | Dos rungs `MULTIFB` mostraban «Conexiones sin cerrar» (`%TM4` y `%TM6`). | En esos rungs el temporizador viene con `Left` y sin `Right`, aunque su salida `Q` está cableada. El validador exigía el `Right`. | Un bloque alimenta por sus pines de salida aunque no traiga `Right`. Hay tests de regresión. Los avisos ahora dicen fila y columna. |
 | El primer guion de prueba del simulador no activaba `%TM0`. | No era un error del simulador: otro rung escribe `%M22` en cada scan y pisaba la entrada forzada. | Se usó `%M5`, que sólo cambia por sus propias condiciones. |
 | Un HTML viejo seguía mostrando un aviso ya corregido. | El `.html` es un archivo estático: no cambia al actualizar el programa. | Hay que volver a generarlo con `smbp-view` después de actualizar. |
+| El usuario generó el HTML y no podía simular ni veía un botón para hacerlo. | Usó `smbp-view`, que sólo dibuja. La simulación es de `smbp-web`. | Se le indicó ejecutar `cargo run --release --bin smbp-web -- "ruta\proyecto.smbp"` en la carpeta del repo (con `--puerto N` si el 8080 está ocupado). Pendiente: que `smbp-view` avise que no simula. |
+| El deslizador analógico llegaba a 10000 aunque el módulo estaba configurado de 0 a 1000. | El rango estaba fijo en el código. | Se lee el mínimo y máximo del `.smbp` (ver fase 6). |
 
 ## 6. Qué está verificado
 
 - **46 tests automáticos** pasaron (`cargo test`) hasta la fase 4: lector, validación de grilla, dibujo, memoria, expresiones, bloques, simulación (enclavamiento, TON, contador, comparación/operación, flanco), guion, API web, enlaces y un servidor real por socket. GitHub Actions los corre en cada cambio.
-- Los **3 tests de la fase 5** (`tests/elementos_extra.rs`) se compilaron y pasaron en la fase 6. Con la prueba analógica, `cargo test` suma **50 tests** en verde (a mano, no en GitHub Actions: conviene mirar también el resultado del CI).
+- Los **3 tests de la fase 5** (`tests/elementos_extra.rs`) se compilaron y pasaron en la fase 6. Con las pruebas analógicas, `cargo test` suma **51 tests** en verde (a mano, no en GitHub Actions: conviene mirar también el resultado del CI).
 - Contra **dos proyectos reales** (37 rungs en total) todas las conexiones cierran y el dibujo coincide con la lista de instrucciones de cada rung. Otro proyecto del usuario (control de bombas de agua, 7 POU y 30 rungs) y uno de un amigo también se abrieron correctamente en su computadora.
-- La página en vivo se probó en un navegador real: pulsar mientras se mantiene, fijo, enlaces y coloreado de cables, sin errores de consola.
+- La página en vivo se probó en un navegador real: pulsar mientras se mantiene, fijo, enlaces y coloreado de cables, sin errores de consola. El usuario confirmó que anda con su proyecto de bombeo con variador (14 entradas y 10 salidas digitales).
 
 ## 7. Límites conocidos y pendientes
 
 - **No se comparó contra el simulador oficial ni contra un controlador real.** Todo se verificó con los archivos de ejemplo y con tests propios; conviene contrastar proyectos importantes con Machine Expert Basic.
 - Tipos de elemento nunca vistos en archivos reales: `FallingEdge` y `NegatedCoil` están previstos por analogía (y tienen tests con fixtures mínimos que pasan, pero no se vieron en un archivo real). Otros bloques de la M221 (PID, registros de desplazamiento, etc.) y las subrutinas se muestran como «tipo desconocido» y el simulador avisa que no los soporta.
-- No está simulado: números reales (`%MF`), contadores rápidos `%HSC`, PWM/PLS, mensajes `%MSG`, entradas/salidas analógicas con escalado, ni la imagen de E/S al inicio y fin del scan (las salidas se escriben al instante).
-- Las entradas analógicas tienen deslizador (0–10000 crudo) pero sin escalado según la configuración del módulo, y no hay enlace salida analógica → entrada analógica.
+- No está simulado: números reales (`%MF`), contadores rápidos `%HSC`, PWM/PLS, mensajes `%MSG`, ni la imagen de E/S al inicio y fin del scan (las salidas se escriben al instante).
+- Las entradas analógicas tienen deslizador con el rango mínimo–máximo del `.smbp` (valor crudo), pero **sin conversión a voltios** ni enlace salida analógica → entrada analógica. La lectura del rango depende de que las etiquetas del XML contengan `min` y `max`; no se verificó con el archivo real.
 - Si el `.smbp` fuera un ZIP en vez de XML plano, el lector avisa pero todavía no lo abre.
 - Ideas a futuro: compilar a WebAssembly para usar el lector en el simulador web, poder editar o crear `.smbp` (requiere conservar todo el XML original para no perder la configuración de hardware) y mostrar el ladder en vivo también en `smbp-view`.
 
@@ -119,12 +124,13 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 
 Pensados para una sesión que **sí pueda compilar** (`cargo build && cargo test`) antes de subir nada:
 
-1. **Probar los deslizadores analógicos con el proyecto real de bombeo** y mirar el resultado de GitHub Actions.
-2. **Abrir `.smbp` en formato ZIP** (hoy el lector sólo avisa).
-3. **Escalado de las analógicas** según la configuración de hardware del `.smbp` y enlace salida analógica → entrada analógica.
-4. **Números reales `%MF`** en `memory.rs` y `expr.rs`.
-5. **Energía en vivo en `smbp-view`**, reutilizando el coloreado que ya existe en `smbp-web`.
-6. Conseguir un `.smbp` real que use `FallingEdge`/`NegatedCoil` para confirmar su XML.
+1. **Confirmar con el proyecto real que el rango analógico se lee** (mirar la línea «analógica ...» al iniciar `smbp-web`) y mirar el resultado de GitHub Actions. Si dice «por defecto», ajustar `read_analog_ranges` a las etiquetas reales del XML.
+2. **Que `smbp-view` avise** (en consola y en el HTML) que no simula y que para eso se usa `smbp-web`.
+3. **Abrir `.smbp` en formato ZIP** (hoy el lector sólo avisa).
+4. **Enlace salida analógica → entrada analógica** y, si hace falta, mostrar la conversión a voltios.
+5. **Números reales `%MF`** en `memory.rs` y `expr.rs`.
+6. **Energía en vivo en `smbp-view`**, reutilizando el coloreado que ya existe en `smbp-web`.
+7. Conseguir un `.smbp` real que use `FallingEdge`/`NegatedCoil` para confirmar su XML.
 
 Nota: la «imagen de E/S del scan» (leer entradas al inicio y escribir salidas al final) se descartó por ahora. El simulador es de un solo hilo y las entradas sólo cambian entre scans, así que casi no cambiaría el comportamiento observable.
 
