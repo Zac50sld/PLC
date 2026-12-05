@@ -4,6 +4,7 @@
 //!
 //! Endpoints: `GET /` (página), `GET /api/info` (E/S y símbolos, estático),
 //! `GET /api/state` (estado vivo), `POST /api/set?a=%I0.0&v=1`,
+//! `POST /api/analog?a=%IW0.100&v=5000`,
 //! `POST /api/link?out=%Q0.1&in=%I0.3`, `POST /api/unlink?...` y
 //! `POST /api/ctl?cmd=pause|play|reset|speed&v=N`.
 
@@ -103,6 +104,51 @@ impl Response {
     }
 }
 
+/// Busca en `text` direcciones de palabra con el prefijo dado (`%IW`, `%QW`) y la forma
+/// `%IW0.100`. Devuelve las que encuentra, sin repetir y en orden de aparición.
+pub fn scan_words(text: &str, prefix: &str, out: &mut Vec<String>) {
+    let up = text.to_ascii_uppercase();
+    let mut from = 0;
+    while let Some(pos) = up[from..].find(prefix) {
+        let start = from + pos;
+        let rest = &up[start + prefix.len()..];
+        let a: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let after = &rest[a.len()..];
+        if !a.is_empty() && after.starts_with('.') {
+            let b: String = after[1..].chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !b.is_empty() {
+                let addr = format!("{prefix}{a}.{b}");
+                if !out.contains(&addr) {
+                    out.push(addr);
+                }
+            }
+        }
+        from = start + prefix.len();
+    }
+}
+
+/// Entradas y salidas analógicas que usa el programa (el XML y los rungs).
+fn analog_io(project: &Project, xml: Option<&str>, prefix: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for p in &project.pous {
+        for r in &p.rungs {
+            for e in &r.elements {
+                for t in [&e.descriptor, &e.expression].into_iter().flatten() {
+                    scan_words(t, prefix, &mut found);
+                }
+            }
+        }
+    }
+    if let Some(x) = xml {
+        scan_words(x, prefix, &mut found);
+    }
+    found.sort_by_key(|a| {
+        let n: Vec<u32> = a[prefix.len()..].split('.').filter_map(|v| v.parse().ok()).collect();
+        (n.first().copied().unwrap_or(0), n.get(1).copied().unwrap_or(0))
+    });
+    found
+}
+
 /// Estado completo de la simulación en vivo.
 pub struct Live {
     project: Project,
@@ -114,6 +160,10 @@ pub struct Live {
     acc_ms: f64,
     inputs: Vec<IoPoint>,
     outputs: Vec<IoPoint>,
+    /// Entradas analógicas (`%IW...`) con su valor manual, y salidas analógicas (`%QW...`).
+    ain: Vec<String>,
+    aout: Vec<String>,
+    analog: BTreeMap<String, i64>,
     symbols: BTreeMap<String, String>,
     page: String,
 }
@@ -141,6 +191,8 @@ impl Live {
                 symbols.insert(p.address.clone(), s.clone());
             }
         }
+        let ain = analog_io(&project, xml, "%IW");
+        let aout = analog_io(&project, xml, "%QW");
         let page = inject(render_project_html(&project, source));
         Live {
             sim: Simulator::new(project.clone()),
@@ -152,6 +204,9 @@ impl Live {
             acc_ms: 0.0,
             inputs,
             outputs,
+            ain,
+            aout,
+            analog: BTreeMap::new(),
             symbols,
             page,
         }
@@ -181,6 +236,10 @@ impl Live {
             .collect();
         for (a, v) in vals {
             let _ = self.sim.write(&a, v as i64);
+        }
+        for a in self.ain.clone() {
+            let v = self.analog.get(&a).copied().unwrap_or(0);
+            let _ = self.sim.write(&a, v);
         }
     }
 
@@ -226,6 +285,19 @@ impl Live {
                     return Response::err(400, "entrada desconocida");
                 }
                 self.manual.insert(a.to_string(), get("v") == "1");
+                Response::ok()
+            }
+            "/api/analog" => {
+                let a = get("a");
+                if !self.ain.iter().any(|x| x == a) {
+                    return Response::err(400, "entrada analógica desconocida");
+                }
+                match get("v").parse::<i64>() {
+                    Ok(v) if (0..=10000).contains(&v) => {
+                        self.analog.insert(a.to_string(), v);
+                    }
+                    _ => return Response::err(400, "valor inválido (0 a 10000)"),
+                }
                 Response::ok()
             }
             "/api/link" => {
@@ -283,10 +355,24 @@ impl Live {
             .map(|(k, v)| format!("{}:{}", js(k), js(v)))
             .collect::<Vec<_>>()
             .join(",");
+        let names = |v: &[String]| {
+            v.iter()
+                .map(|a| {
+                    format!(
+                        "{{\"a\":{},\"s\":{}}}",
+                        js(a),
+                        js(self.symbols.get(a).map(String::as_str).unwrap_or(""))
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        };
         format!(
-            "{{\"inputs\":[{}],\"outputs\":[{}],\"symbols\":{{{}}}}}",
+            "{{\"inputs\":[{}],\"outputs\":[{}],\"ain\":[{}],\"aout\":[{}],\"symbols\":{{{}}}}}",
             io(&self.inputs),
             io(&self.outputs),
+            names(&self.ain),
+            names(&self.aout),
             syms
         )
     }
@@ -315,7 +401,11 @@ impl Live {
             .map(|p| (self.sim.bit(&p.address) as u8).to_string())
             .collect();
         s.push_str(&outs.join(","));
-        s.push_str("],\"links\":[");
+        let words = |v: &[String]| {
+            v.iter().map(|a| self.sim.mem.word(a).to_string()).collect::<Vec<_>>().join(",")
+        };
+        let _ = write!(s, "],\"ain\":[{}],\"aout\":[{}]", words(&self.ain), words(&self.aout));
+        s.push_str(",\"links\":[");
         let links: Vec<String> = self
             .links
             .iter()
