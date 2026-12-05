@@ -58,7 +58,7 @@ Una sesión que **sí tenía Rust** (cargo 1.75) retomó el trabajo:
 - **Se compiló y corrió todo `main`**: `cargo test` pasa completo (50 tests). Esto confirma que los 3 tests de la fase 5 (`FallingEdge`, `NegatedCoil`, `ResetCoil`) compilan y pasan: el simulador ya manejaba esos elementos. Sigue pendiente verificarlos contra un `.smbp` real.
 - **Entradas y salidas analógicas** (paso 3 de los próximos pasos, sin escalado): `web.rs` detecta las direcciones `%IW<n>.<m>` y `%QW<n>.<m>` buscándolas en operandos y expresiones de los rungs y en el texto del XML. Nuevo pedido `POST /api/analog?a=%IW0.100&v=5000` (valor crudo de 0 a 10000; fuera de rango o dirección desconocida devuelve 400); el valor se escribe en la memoria en cada scan. `/api/info` y `/api/state` incluyen `ain` y `aout`, y la página muestra un deslizador por entrada analógica y el valor de cada salida analógica.
 - Test nuevo `entradas_analogicas_se_detectan_y_se_escriben` en `tests/web.rs`.
-- **No se probó en un navegador real**: sólo se comprobó la sintaxis del JS y la API por test. El rango 0–10000 es una suposición razonable para un módulo de 0–10 V, no un dato leído de la configuración de hardware.
+- **Probado en un navegador real** (Chromium con Playwright) con un proyecto mínimo: una comparación `%IW0.100 > 5000` que enciende `%Q0.0`. Al mover el deslizador por encima de 5000 se muestra el valor, el rung se energiza y la salida se enciende; al bajarlo se apaga. Sin errores de consola. No se probó todavía con el proyecto real de bombeo con variador. El rango 0–10000 es una suposición razonable para un módulo de 0–10 V, no un dato leído de la configuración de hardware.
 - Si el repositorio recibe cambios de otra sesión mientras se trabaja, conviene hacer `git pull` antes de editar `docs/RESUMEN.md`: esta sesión descubrió que su copia local estaba desactualizada.
 
 ## 3. Cómo se interpreta el archivo `.smbp`
@@ -119,7 +119,7 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 
 Pensados para una sesión que **sí pueda compilar** (`cargo build && cargo test`) antes de subir nada:
 
-1. **Probar la página en un navegador real** (deslizadores analógicos) y mirar el resultado de GitHub Actions.
+1. **Probar los deslizadores analógicos con el proyecto real de bombeo** y mirar el resultado de GitHub Actions.
 2. **Abrir `.smbp` en formato ZIP** (hoy el lector sólo avisa).
 3. **Escalado de las analógicas** según la configuración de hardware del `.smbp` y enlace salida analógica → entrada analógica.
 4. **Números reales `%MF`** en `memory.rs` y `expr.rs`.
