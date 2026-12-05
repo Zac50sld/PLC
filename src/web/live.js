@@ -75,7 +75,7 @@
 
   function build() {
     panel.innerHTML = '';
-    ui = { inLeds: [], outLeds: [], inRows: [], linksKey: '' };
+    ui = { inLeds: [], outLeds: [], inRows: [], ainVals: [], aoutVals: [], linksKey: '' };
 
     ui.play = el('button', { className: 'btn', textContent: '⏸ Pausar' });
     ui.play.onclick = () => post('/api/ctl', { cmd: ui.paused ? 'play' : 'pause' });
@@ -118,6 +118,29 @@
     panel.append(el('h2', { textContent: 'Entradas' }), tin,
       el('div', { className: 'small', textContent: 'Pulsar: dura mientras lo mantengas apretado. Fijo: queda activada hasta que lo destildes.' }));
 
+    // Entradas y salidas analógicas
+    if ((info.ain || []).length) {
+      const ta = el('table');
+      info.ain.forEach((p) => {
+        const num = el('span', { className: 'small', textContent: '0' });
+        const sl = el('input', { type: 'range', min: 0, max: 10000, step: 10, value: 0 });
+        sl.oninput = () => post('/api/analog', { a: p.a, v: sl.value });
+        ui.ainVals.push(num);
+        ta.append(el('tr', {}, el('td', {}, label(p.a, p.s)), el('td', {}, sl), el('td', {}, num)));
+      });
+      panel.append(el('h2', { textContent: 'Entradas analógicas' }), ta,
+        el('div', { className: 'small', textContent: 'Valor crudo 0 a 10000 (0 a 10 V en un módulo de 0-10 V).' }));
+    }
+    if ((info.aout || []).length) {
+      const tq = el('table');
+      info.aout.forEach((p) => {
+        const num = el('span', { textContent: '0' });
+        ui.aoutVals.push(num);
+        tq.append(el('tr', {}, el('td', {}, label(p.a, p.s)), el('td', {}, num)));
+      });
+      panel.append(el('h2', { textContent: 'Salidas analógicas' }), tq);
+    }
+
     // Salidas
     const tout = el('table');
     info.outputs.forEach((p) => {
@@ -156,6 +179,8 @@
       ui.inLeds[i].title = v[0] ? 'forzada a mano' : v[1] ? 'por enlace' : '';
     });
     st.out.forEach((v, i) => ui.outLeds[i].classList.toggle('on', !!v));
+    (st.ain || []).forEach((v, i) => { if (ui.ainVals[i]) ui.ainVals[i].textContent = String(v); });
+    (st.aout || []).forEach((v, i) => { if (ui.aoutVals[i]) ui.aoutVals[i].textContent = String(v); });
     const key = JSON.stringify(st.links);
     if (key !== ui.linksKey) {
       ui.linksKey = key;
