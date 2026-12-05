@@ -153,3 +153,22 @@ fn servidor_real_por_socket() {
     assert!(ok.contains("{\"t\":"));
     assert!(get("evil.com").starts_with("HTTP/1.1 403"));
 }
+
+#[test]
+fn entradas_analogicas_se_detectan_y_se_escriben() {
+    use smbp::web::scan_words;
+    let mut v = Vec::new();
+    scan_words("%IW0.100 > 500 AND %iw0.101 < 3 %IW0.100 %IW7", "%IW", &mut v);
+    assert_eq!(v, ["%IW0.100", "%IW0.101"]);
+
+    // La dirección aparece en el XML (configuración del módulo analógico).
+    let x = xml().replace("<Name>t</Name>", "<Name>t</Name><Note>%IW0.100 y %QW0.100</Note>");
+    let mut l = Live::new(parse_str(&x).unwrap(), "t.smbp", Some(&x));
+    assert!(l.handle("/api/info", "").body.contains("\"ain\":[{\"a\":\"%IW0.100\""));
+    assert_eq!(l.handle("/api/analog", "a=%25IW0.100&v=7500").status, 200);
+    assert_eq!(l.handle("/api/analog", "a=%25IW0.100&v=20000").status, 400);
+    assert_eq!(l.handle("/api/analog", "a=%25IW9.9&v=1").status, 400);
+    l.advance(100.0);
+    assert!(l.state_json().contains("\"ain\":[7500]"), "{}", l.state_json());
+    assert!(l.state_json().contains("\"aout\":[0]"));
+}
