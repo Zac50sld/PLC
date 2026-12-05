@@ -41,14 +41,15 @@ Al abrir en el navegador otro proyecto del usuario (control de bombas de agua co
 
 A pedido: poder activar entradas desde una tabla, con dos modos (pulso mientras se aprieta y fijo), y conectar salidas a entradas (por ejemplo, que `%Q0.1` active `%I0.3`). Se hizo con un servidor HTTP local escrito con la librería estándar de Rust (`web.rs`) y una página con JS/CSS propios (`src/web/`), de modo que **todos los cálculos siguen en Rust**.
 
-### Fase 5 — Revisión de continuidad (4 de diciembre, sesión corta)
+### Fase 5 — Continuación y tests de elementos nuevos (4 de diciembre)
 
-Una nueva sesión retomó el trabajo para continuar donde se había quedado la anterior. Qué se hizo:
+Una nueva sesión retomó el trabajo donde lo dejó la anterior. Qué se hizo:
 
-- Se revisó el repositorio completo en `main` (README, este resumen, historial de commits y el motor `src/sim.rs`). **No había nada a medias**: el último commit de la sesión anterior ya dejaba código, tests y documentación subidos, y `main` compila según el CI de entonces.
-- Se comprobó que `sim.rs` ya trata `FallingEdge` y `NegatedCoil` (aunque, como dice la sección 7, nunca aparecieron en archivos reales).
-- **No se modificó código Rust.** Esa sesión no tenía Rust/`cargo` instalado ni acceso a la red para bajar dependencias, así que no se podían compilar ni correr los tests. Tocar el simulador sin poder compilar habría arriesgado dejar `main` roto, que ya pasó una vez (fase 2).
-- Se actualizó este documento con la sección de próximos pasos (abajo).
+- Se revisó el repositorio completo en `main` (README, este resumen, historial y el motor `src/sim.rs`). **No había nada a medias**: el último commit anterior ya dejaba código, tests y documentación subidos.
+- Se comprobó leyendo `sim.rs` que ya trata `FallingEdge` y `NegatedCoil`, aunque nunca aparecieron en archivos reales.
+- Se agregó `tests/elementos_extra.rs` con tres tests nuevos y fixtures mínimos: `FallingEdge` (dispara sólo al bajar la entrada, un scan), `NegatedCoil` (vale 1 sin energía, 0 con energía) y `ResetCoil` (sólo baja el bit cuando hay energía). No se tocó nada de `src/`.
+- **Advertencia importante:** esa sesión no tenía Rust ni `cargo`, así que los tres tests se escribieron **sin compilarlos ni correrlos**. Los subió directo a `main`. Lo primero que hay que hacer es mirar el resultado de GitHub Actions: si falla algo, puede ser un error del test (por ejemplo, de sintaxis) o un bug real del parser/simulador (por ejemplo, que no reconozca el `ElementType` `FallingEdge` o `NegatedCoil`).
+- Quedó además una rama `tests-elementos-extra` con una versión anterior de los mismos tests; es redundante y se puede borrar.
 
 ## 3. Cómo se interpreta el archivo `.smbp`
 
@@ -90,14 +91,15 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 
 ## 6. Qué está verificado
 
-- **46 tests automáticos** pasan (`cargo test`): lector, validación de grilla, dibujo, memoria, expresiones, bloques, simulación (enclavamiento, TON, contador, comparación/operación, flanco), guion, API web, enlaces y un servidor real por socket. GitHub Actions los corre en cada cambio.
+- **46 tests automáticos** pasaron (`cargo test`) hasta la fase 4: lector, validación de grilla, dibujo, memoria, expresiones, bloques, simulación (enclavamiento, TON, contador, comparación/operación, flanco), guion, API web, enlaces y un servidor real por socket. GitHub Actions los corre en cada cambio.
+- Los **3 tests de la fase 5** (`tests/elementos_extra.rs`) **no están verificados**: se escribieron sin compilador. Hay que confirmar el resultado en GitHub Actions.
 - Contra **dos proyectos reales** (37 rungs en total) todas las conexiones cierran y el dibujo coincide con la lista de instrucciones de cada rung. Otro proyecto del usuario (control de bombas de agua, 7 POU y 30 rungs) y uno de un amigo también se abrieron correctamente en su computadora.
 - La página en vivo se probó en un navegador real: pulsar mientras se mantiene, fijo, enlaces y coloreado de cables, sin errores de consola.
 
 ## 7. Límites conocidos y pendientes
 
 - **No se comparó contra el simulador oficial ni contra un controlador real.** Todo se verificó con los archivos de ejemplo y con tests propios; conviene contrastar proyectos importantes con Machine Expert Basic.
-- Tipos de elemento nunca vistos en archivos reales: `FallingEdge` y `NegatedCoil` están previstos por analogía. Otros bloques de la M221 (PID, registros de desplazamiento, etc.) y las subrutinas se muestran como «tipo desconocido» y el simulador avisa que no los soporta.
+- Tipos de elemento nunca vistos en archivos reales: `FallingEdge` y `NegatedCoil` están previstos por analogía (y ahora tienen tests con fixtures mínimos, pendientes de confirmar en el CI). Otros bloques de la M221 (PID, registros de desplazamiento, etc.) y las subrutinas se muestran como «tipo desconocido» y el simulador avisa que no los soporta.
 - No está simulado: números reales (`%MF`), contadores rápidos `%HSC`, PWM/PLS, mensajes `%MSG`, entradas/salidas analógicas con escalado, ni la imagen de E/S al inicio y fin del scan (las salidas se escriben al instante).
 - Las E/S de la tabla son las digitales; las analógicas no tienen todavía control manual.
 - Si el `.smbp` fuera un ZIP en vez de XML plano, el lector avisa pero todavía no lo abre.
@@ -107,12 +109,14 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 
 Pensados para una sesión que **sí pueda compilar** (`cargo build && cargo test`) antes de subir nada:
 
-1. **Imagen de E/S del scan**: leer todas las entradas al inicio del scan y escribir las salidas al final, como hace el controlador real. Hoy las bobinas escriben al instante; es el cambio con más impacto en la fidelidad. Ojo con los enlaces salida → entrada de `smbp-web`, que hoy ya tienen un scan de retraso.
+1. **Confirmar el CI** del commit de la fase 5 y arreglar lo que falle en `tests/elementos_extra.rs`.
 2. **Abrir `.smbp` en formato ZIP** (hoy el lector sólo avisa).
 3. **Control manual de entradas analógicas** en la tabla de `smbp-web`, con el escalado de la configuración de hardware.
 4. **Números reales `%MF`** en `memory.rs` y `expr.rs`.
 5. **Energía en vivo en `smbp-view`**, reutilizando el coloreado que ya existe en `smbp-web`.
-6. Conseguir un `.smbp` que use `FallingEdge`/`NegatedCoil` para confirmar su XML real y agregar un fixture de prueba.
+6. Conseguir un `.smbp` real que use `FallingEdge`/`NegatedCoil` para confirmar su XML.
+
+Nota: la «imagen de E/S del scan» (leer entradas al inicio y escribir salidas al final) se descartó por ahora. El simulador es de un solo hilo y las entradas sólo cambian entre scans, así que casi no cambiaría el comportamiento observable.
 
 ## 9. Mapa de archivos
 
@@ -131,7 +135,7 @@ src/sim_main.rs   programa smbp-sim
 src/web.rs        servidor local y estado en vivo
 src/web/          página en vivo (live.js, live.css)
 src/web_main.rs   programa smbp-web
-tests/            tests de lectura, simulación, bloques MULTIFB y web
+tests/            tests de lectura, simulación, bloques MULTIFB, web y elementos extra
 examples/         guion de ejemplo para smbp-sim
 .github/          integración continua (cargo test)
 ```
