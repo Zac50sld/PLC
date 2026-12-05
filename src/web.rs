@@ -127,6 +127,38 @@ pub fn scan_words(text: &str, prefix: &str, out: &mut Vec<String>) {
     }
 }
 
+/// Rango (mínimo, máximo) de cada entrada/salida analógica según la configuración del XML.
+/// Busca el elemento que contiene la dirección (`%IW...`/`%QW...`) y, dentro de él, los
+/// elementos cuyo nombre contiene `min` y `max` con un número.
+pub fn read_analog_ranges(xml: &str) -> BTreeMap<String, (i64, i64)> {
+    let mut out = BTreeMap::new();
+    let Ok(doc) = roxmltree::Document::parse(xml) else {
+        return out;
+    };
+    let num = |n: roxmltree::Node| -> Option<i64> {
+        n.text()?.trim().replace(',', ".").parse::<f64>().ok().map(|v| v.round() as i64)
+    };
+    for n in doc.descendants().filter(|n| n.is_element()) {
+        let Some(addr) = n.text().map(|t| t.trim().to_ascii_uppercase()) else { continue };
+        if !(addr.starts_with("%IW") || addr.starts_with("%QW")) || addr.contains(' ') {
+            continue;
+        }
+        let Some(entry) = n.parent() else { continue };
+        let find = |key: &str| {
+            entry
+                .descendants()
+                .filter(|d| d.is_element() && d.tag_name().name().to_ascii_lowercase().contains(key))
+                .find_map(num)
+        };
+        if let (Some(lo), Some(hi)) = (find("min"), find("max")) {
+            if lo <= hi {
+                out.entry(addr).or_insert((lo, hi));
+            }
+        }
+    }
+    out
+}
+
 /// Entradas y salidas analógicas que usa el programa (el XML y los rungs).
 fn analog_io(project: &Project, xml: Option<&str>, prefix: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -164,6 +196,8 @@ pub struct Live {
     ain: Vec<String>,
     aout: Vec<String>,
     analog: BTreeMap<String, i64>,
+    /// Rango (mín., máx.) configurado de cada analógica; por defecto 0 a 10000.
+    ranges: BTreeMap<String, (i64, i64)>,
     symbols: BTreeMap<String, String>,
     page: String,
 }
@@ -207,9 +241,24 @@ impl Live {
             ain,
             aout,
             analog: BTreeMap::new(),
+            ranges: xml.map(read_analog_ranges).unwrap_or_default(),
             symbols,
             page,
         }
+    }
+
+    /// Una línea por analógica con su rango, para mostrar al iniciar.
+    pub fn analog_summary(&self) -> Vec<String> {
+        let line = |a: &String| {
+            let (lo, hi) = self.range(a);
+            let origen = if self.ranges.contains_key(&a.to_ascii_uppercase()) {
+                "del .smbp"
+            } else {
+                "por defecto, no se encontró en el .smbp"
+            };
+            format!("{a}: {lo} a {hi} ({origen})")
+        };
+        self.ain.iter().chain(self.aout.iter()).map(line).collect()
     }
 
     pub fn sim(&self) -> &Simulator {
@@ -222,6 +271,10 @@ impl Live {
 
     pub fn outputs(&self) -> &[IoPoint] {
         &self.outputs
+    }
+
+    fn range(&self, a: &str) -> (i64, i64) {
+        self.ranges.get(&a.to_ascii_uppercase()).copied().unwrap_or((0, 10000))
     }
 
     fn apply_inputs(&mut self) {
@@ -238,7 +291,7 @@ impl Live {
             let _ = self.sim.write(&a, v as i64);
         }
         for a in self.ain.clone() {
-            let v = self.analog.get(&a).copied().unwrap_or(0);
+            let v = self.analog.get(&a).copied().unwrap_or_else(|| self.range(&a).0);
             let _ = self.sim.write(&a, v);
         }
     }
@@ -292,11 +345,12 @@ impl Live {
                 if !self.ain.iter().any(|x| x == a) {
                     return Response::err(400, "entrada analógica desconocida");
                 }
+                let (lo, hi) = self.range(a);
                 match get("v").parse::<i64>() {
-                    Ok(v) if (0..=10000).contains(&v) => {
+                    Ok(v) if (lo..=hi).contains(&v) => {
                         self.analog.insert(a.to_string(), v);
                     }
-                    _ => return Response::err(400, "valor inválido (0 a 10000)"),
+                    _ => return Response::err(400, &format!("valor inválido ({lo} a {hi})")),
                 }
                 Response::ok()
             }
@@ -358,8 +412,9 @@ impl Live {
         let names = |v: &[String]| {
             v.iter()
                 .map(|a| {
+                    let (lo, hi) = self.range(a);
                     format!(
-                        "{{\"a\":{},\"s\":{}}}",
+                        "{{\"a\":{},\"s\":{},\"min\":{lo},\"max\":{hi}}}",
                         js(a),
                         js(self.symbols.get(a).map(String::as_str).unwrap_or(""))
                     )
