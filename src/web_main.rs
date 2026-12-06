@@ -67,7 +67,10 @@ fn main() -> ExitCode {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let live = smbp::web::Live::new(project, &name, xml.as_deref());
+    let mut live = smbp::web::Live::new(project, &name, xml.as_deref());
+    if let Some(x) = &xml {
+        live.enable_edit(x.clone(), std::path::PathBuf::from(&file), bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+    }
     println!(
         "{} entradas, {} salidas digitales",
         live.inputs().len(),

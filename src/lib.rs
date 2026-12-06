@@ -9,9 +9,11 @@
 //! - [`sim`]: simulador que ejecuta el ladder scan a scan
 //!   (con [`memory`], [`expr`] y [`blocks`] como piezas)
 //! - [`script`]: guion de texto para manejar el simulador
+//! - [`edit`]: edición del ladder sobre el texto XML original
 //! - [`web`]: servidor local para simular en el navegador (entradas, salidas y enlaces)
 
 pub mod blocks;
+pub mod edit;
 pub mod expr;
 pub mod html;
 pub mod memory;
