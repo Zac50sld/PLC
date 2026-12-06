@@ -184,6 +184,14 @@ fn html_escapa_el_contenido() {
 }
 
 #[test]
+fn html_avisa_que_es_estatico() {
+    let p = parse_str(&proyecto(&rung_paralelo(), "")).unwrap();
+    let html = render_project_html(&p, "archivo.smbp");
+    assert!(html.contains("no simula ni edita"));
+    assert!(html.contains("smbp-web"));
+}
+
+#[test]
 fn acepta_bom_utf8_y_utf16() {
     let xml = proyecto(&rung_paralelo(), "");
     let mut con_bom = vec![0xEF, 0xBB, 0xBF];

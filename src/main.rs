@@ -91,5 +91,6 @@ fn main() -> ExitCode {
         project.rung_count(),
         out.display()
     );
+    println!("Nota: el HTML es estático (no simula ni edita). Para simular o editar: smbp-web \"ruta\\proyecto.smbp\"");
     ExitCode::SUCCESS
 }
