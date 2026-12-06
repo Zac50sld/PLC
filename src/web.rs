@@ -7,15 +7,20 @@
 //! `POST /api/analog?a=%IW0.100&v=5000`,
 //! `POST /api/link?out=%Q0.1&in=%I0.3`, `POST /api/unlink?...` y
 //! `POST /api/ctl?cmd=pause|play|reset|speed&v=N`.
+//!
+//! Con la edición habilitada: `POST /api/edit?op=place|delete|set|vlink|addrung|delrung|undo&...`
+//! y `POST /api/save?mode=copy|overwrite`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::edit;
 use crate::expr::Env;
 use crate::html::render_project_html;
 use crate::model::*;
@@ -181,6 +186,16 @@ fn analog_io(project: &Project, xml: Option<&str>, prefix: &str) -> Vec<String> 
     found
 }
 
+/// Estado de la edición: el XML actual (fuente de verdad), el historial para deshacer y dónde guardar.
+struct EditState {
+    xml: String,
+    path: PathBuf,
+    bom: bool,
+    dirty: bool,
+    history: Vec<String>,
+    rev: u32,
+}
+
 /// Estado completo de la simulación en vivo.
 pub struct Live {
     project: Project,
@@ -199,6 +214,8 @@ pub struct Live {
     /// Rango (mín., máx.) configurado de cada analógica; por defecto 0 a 10000.
     ranges: BTreeMap<String, (i64, i64)>,
     symbols: BTreeMap<String, String>,
+    source: String,
+    edit: Option<EditState>,
     page: String,
 }
 
@@ -243,8 +260,97 @@ impl Live {
             analog: BTreeMap::new(),
             ranges: xml.map(read_analog_ranges).unwrap_or_default(),
             symbols,
+            source: source.to_string(),
+            edit: None,
             page,
         }
+    }
+
+    /// Habilita la edición: `xml` es el texto actual, `path` el archivo donde guardar y `bom`
+    /// indica si el original empezaba con BOM UTF-8 (se conserva al guardar).
+    pub fn enable_edit(&mut self, xml: String, path: PathBuf, bom: bool) {
+        self.edit = Some(EditState { xml, path, bom, dirty: false, history: Vec::new(), rev: 0 });
+    }
+
+    /// Vuelve a leer el proyecto desde `xml` conservando lo que no depende del programa
+    /// (entradas forzadas, enlaces, velocidad, estado de edición).
+    fn reload(&mut self, xml: &str) -> Result<(), String> {
+        let project = crate::parser::parse_str(xml).map_err(|e| e.to_string())?;
+        let mut n = Live::new(project, &self.source, Some(xml));
+        n.manual = std::mem::take(&mut self.manual);
+        n.links = std::mem::take(&mut self.links);
+        n.analog = std::mem::take(&mut self.analog);
+        n.paused = self.paused;
+        n.speed = self.speed;
+        n.edit = self.edit.take();
+        *self = n;
+        Ok(())
+    }
+
+    fn commit(&mut self, xml: String, push: bool) -> Response {
+        let old = self.edit.as_ref().map(|e| e.xml.clone()).unwrap_or_default();
+        if let Err(m) = self.reload(&xml) {
+            return Response::err(400, &m);
+        }
+        let Some(ed) = self.edit.as_mut() else { return Response::err(400, "edición no habilitada") };
+        if push {
+            ed.history.push(old);
+            if ed.history.len() > 100 {
+                ed.history.remove(0);
+            }
+        }
+        ed.xml = xml;
+        ed.dirty = true;
+        ed.rev += 1;
+        Response::json(format!("{{\"ok\":true,\"rev\":{}}}", ed.rev))
+    }
+
+    fn api_edit(&mut self, q: &HashMap<String, String>) -> Response {
+        let Some(ed) = self.edit.as_ref() else {
+            return Response::err(400, "la edición no está habilitada (¿el archivo no es UTF-8?)");
+        };
+        let cur = ed.xml.clone();
+        if q.get("op").map(String::as_str) == Some("undo") {
+            let prev = self.edit.as_mut().and_then(|e| e.history.pop());
+            return match prev {
+                Some(p) => self.commit(p, false),
+                None => Response::err(400, "no hay nada para deshacer"),
+            };
+        }
+        match build_op(q).and_then(|op| edit::apply(&cur, &op)) {
+            Ok(x) => self.commit(x, true),
+            Err(m) => Response::err(400, &m),
+        }
+    }
+
+    fn api_save(&mut self, mode: &str) -> Response {
+        let Some(ed) = self.edit.as_mut() else {
+            return Response::err(400, "la edición no está habilitada");
+        };
+        let mut bytes = Vec::new();
+        if ed.bom {
+            bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        }
+        bytes.extend_from_slice(ed.xml.as_bytes());
+        let target = if mode == "overwrite" {
+            let name = ed.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let bak = ed.path.with_file_name(format!("{name}.bak"));
+            if !bak.exists() {
+                if let Err(e) = std::fs::copy(&ed.path, &bak) {
+                    return Response::err(500, &format!("no se pudo crear la copia de seguridad: {e}"));
+                }
+            }
+            ed.path.clone()
+        } else {
+            let stem = ed.path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let ext = ed.path.extension().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "smbp".into());
+            ed.path.with_file_name(format!("{stem}_editado.{ext}"))
+        };
+        if let Err(e) = std::fs::write(&target, &bytes) {
+            return Response::err(500, &format!("no se pudo guardar: {e}"));
+        }
+        ed.dirty = false;
+        Response::json(format!("{{\"ok\":true,\"path\":{}}}", js(&target.display().to_string())))
     }
 
     /// Una línea por analógica con su rango, para mostrar al iniciar.
@@ -354,6 +460,8 @@ impl Live {
                 }
                 Response::ok()
             }
+            "/api/edit" => self.api_edit(&q),
+            "/api/save" => self.api_save(get("mode")),
             "/api/link" => {
                 let (o, i) = (get("out"), get("in"));
                 if !self.outputs.iter().any(|p| p.address == o)
@@ -422,13 +530,42 @@ impl Live {
                 .collect::<Vec<_>>()
                 .join(",")
         };
+        let mut layout = Vec::new();
+        for (pi, pou) in self.project.pous.iter().enumerate() {
+            for r in &pou.rungs {
+                let els: Vec<String> = r
+                    .elements
+                    .iter()
+                    .map(|e| {
+                        format!(
+                            "[{},{},{},{},{},{},{},{},{}]",
+                            e.row,
+                            e.col,
+                            js(e.kind.xml_name()),
+                            js(e.descriptor.as_deref().unwrap_or("")),
+                            js(e.expression.as_deref().unwrap_or("")),
+                            e.conn.left as u8,
+                            e.conn.right as u8,
+                            e.conn.up as u8,
+                            e.conn.down as u8
+                        )
+                    })
+                    .collect();
+                layout.push(format!("\"{}-{}\":[{}]", pi, r.index, els.join(",")));
+            }
+        }
+        let pous: Vec<String> = self.project.pous.iter().map(|p| js(&p.name)).collect();
         format!(
-            "{{\"inputs\":[{}],\"outputs\":[{}],\"ain\":[{}],\"aout\":[{}],\"symbols\":{{{}}}}}",
+            "{{\"inputs\":[{}],\"outputs\":[{}],\"ain\":[{}],\"aout\":[{}],\"symbols\":{{{}}},\"edit\":{},\"rev\":{},\"pous\":[{}],\"layout\":{{{}}}}}",
             io(&self.inputs),
             io(&self.outputs),
             names(&self.ain),
             names(&self.aout),
-            syms
+            syms,
+            self.edit.is_some(),
+            self.edit.as_ref().map(|e| e.rev).unwrap_or(0),
+            pous.join(","),
+            layout.join(",")
         )
     }
 
@@ -436,8 +573,13 @@ impl Live {
         let mut s = String::new();
         let _ = write!(
             s,
-            "{{\"t\":{},\"scans\":{},\"paused\":{},\"speed\":{},\"in\":[",
-            self.sim.time_ms, self.sim.scans, self.paused, self.speed
+            "{{\"t\":{},\"scans\":{},\"paused\":{},\"speed\":{},\"rev\":{},\"dirty\":{},\"in\":[",
+            self.sim.time_ms,
+            self.sim.scans,
+            self.paused,
+            self.speed,
+            self.edit.as_ref().map(|e| e.rev).unwrap_or(0),
+            self.edit.as_ref().map(|e| e.dirty).unwrap_or(false)
         );
         let ins: Vec<String> = self
             .inputs
@@ -534,6 +676,44 @@ impl Live {
         s.push_str("]}");
         s
     }
+}
+
+fn build_op(q: &HashMap<String, String>) -> Result<edit::Op, String> {
+    let g = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+    let n = |k: &str| g(k).parse::<usize>().map_err(|_| format!("falta o es inválido «{k}»"));
+    let opt = |k: &str| q.get(k).cloned();
+    let tri = |k: &str| match g(k) {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    };
+    let pou = n("pou")?;
+    Ok(match g("op") {
+        "addrung" => edit::Op::AddRung { pou },
+        "delrung" => edit::Op::DelRung { pou, rung: n("rung")? },
+        "delete" => edit::Op::Delete { pou, rung: n("rung")?, row: n("row")?, col: n("col")? },
+        "vlink" => edit::Op::VLink { pou, rung: n("rung")?, row: n("row")?, col: n("col")? },
+        "place" => edit::Op::Place {
+            pou,
+            rung: n("rung")?,
+            row: n("row")?,
+            col: n("col")?,
+            kind: g("kind").to_string(),
+            descriptor: opt("desc"),
+            expression: opt("expr"),
+        },
+        "set" => edit::Op::Set {
+            pou,
+            rung: n("rung")?,
+            row: n("row")?,
+            col: n("col")?,
+            descriptor: opt("desc"),
+            expression: opt("expr"),
+            left: tri("left"),
+            right: tri("right"),
+        },
+        _ => return Err("operación desconocida".into()),
+    })
 }
 
 fn inject(page: String) -> String {
