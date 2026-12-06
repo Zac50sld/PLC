@@ -8,13 +8,13 @@ Un conjunto de programas en **Rust** que trabajan con archivos `.smbp` de **Mach
 
 | Programa | Para qué sirve |
 |---|---|
-| `smbp-view` | Lee un `.smbp` y genera una página HTML con todos los POU y rungs dibujados (contactos, bobinas, temporizadores, contadores, tambor, comparaciones, operaciones). También resume el proyecto (`--info`) y revisa que las conexiones de la grilla cierren (`--check`). **Es un HTML estático: no simula.** |
+| `smbp-view` | Lee un `.smbp` y genera una página HTML con todos los POU y rungs dibujados (contactos, bobinas, temporizadores, contadores, tambor, comparaciones, operaciones). También resume el proyecto (`--info`) y revisa que las conexiones de la grilla cierren (`--check`). **Es un HTML estático: no simula ni edita.** |
 | `smbp-sim` | Simula el programa scan a scan, manejado por un guion de texto (`set`, `run`, `expect`, `dump`...). Sirve para probar un programa sin escribir Rust. |
-| `smbp-web` | Levanta un servidor local y abre el navegador con el ladder **en vivo**: tabla de entradas (pulsador y fijo), deslizadores de entradas analógicas, tabla de salidas, enlaces salida → entrada, y los cables se pintan según la energía de cada rung. **Es el que se usa para simular.** |
+| `smbp-web` | Levanta un servidor local y abre el navegador con el ladder **en vivo**: tabla de entradas (pulsador y fijo), deslizadores de entradas analógicas, tabla de salidas, enlaces salida → entrada, y los cables se pintan según la energía de cada rung. **Es el que se usa para simular y, con el botón «✎ Modo edición», para editar y guardar el ladder.** |
 
 Todos comparten la misma librería (`smbp`), así que lo que se ve, lo que se revisa y lo que se simula sale del mismo modelo del programa.
 
-**Lo que NO hace:** no crea ni edita archivos `.smbp`; sólo los lee. Tampoco se conecta a un controlador real.
+**Lo que NO hace:** no se conecta a un controlador real, y la edición todavía no cubre temporizadores, contadores ni tambores nuevos (ver sección 7).
 
 ## 2. Cronología
 
@@ -59,10 +59,24 @@ Una sesión que **sí tenía Rust** (cargo 1.75) retomó el trabajo:
 - **Entradas y salidas analógicas**: `web.rs` detecta las direcciones `%IW<n>.<m>` y `%QW<n>.<m>` buscándolas en operandos y expresiones de los rungs y en el texto del XML. Nuevo pedido `POST /api/analog?a=%IW0.100&v=5000`; el valor se escribe en la memoria en cada scan. `/api/info` y `/api/state` incluyen `ain` y `aout`, y la página muestra un deslizador por entrada analógica y el valor de cada salida analógica.
 - **Rango configurado en el `.smbp`**: el usuario cargó su proyecto real de bombeo con variador, que tiene entradas 0–10 V con mínimo 0 y máximo 1000 y una salida de 0–5 V con rango 0–5000, y el deslizador llegaba hasta 10000. Ahora `read_analog_ranges` busca, para cada dirección `%IW`/`%QW`, el elemento XML que la contiene y toma los valores de sus elementos hijos cuyo nombre contiene `min` y `max`. El deslizador, la validación de `/api/analog` (400 fuera de rango) y el valor inicial (el mínimo) usan ese rango; si no se encuentra, vale 0 a 10000. `/api/info` ahora trae `min` y `max` de cada analógica, y la tabla de salidas analógicas muestra el rango.
 - **`smbp-web` imprime al iniciar una línea por analógica** con su rango y si vino del `.smbp` o es el valor por defecto (por ejemplo `analógica %IW0.100: 0 a 1000 (del .smbp)`). Sirve para comprobar de un vistazo si se leyó bien.
-- **Qué no se pudo verificar:** la lectura del rango se probó con XML de prueba armado con los nombres `Minimum`/`Maximum` y `MinValue`/`MaxValue`; no se vio el `.smbp` real, así que los nombres exactos de etiqueta que usa Machine Expert Basic son una suposición. Si la línea de inicio dice «por defecto, no se encontró en el .smbp», hay que mirar el XML real y ajustar `read_analog_ranges`.
-- Tests nuevos: `entradas_analogicas_se_detectan_y_se_escriben` y `rango_analogico_se_lee_de_la_configuracion` en `tests/web.rs`. En total `cargo test` pasa 51 tests (a mano, no se miró GitHub Actions).
-- **Probado en un navegador real** (Chromium con Playwright) con un proyecto mínimo: una comparación `%IW0.100 > 5000` que enciende `%Q0.0`. Al mover el deslizador por encima de 5000 se muestra el valor, el rung se energiza y la salida se enciende; al bajarlo se apaga. Sin errores de consola. Además, el usuario confirmó que la simulación anda con su proyecto real de bombeo.
+- **Qué no se pudo verificar:** la lectura del rango se probó con XML de prueba armado con los nombres `Minimum`/`Maximum` y `MinValue`/`MaxValue`; no se vio el `.smbp` real, así que los nombres exactos de etiqueta que usa Machine Expert Basic eran una suposición. El usuario confirmó después que anda con su proyecto.
+- Tests nuevos: `entradas_analogicas_se_detectan_y_se_escriben` y `rango_analogico_se_lee_de_la_configuracion` en `tests/web.rs`.
+- **Probado en un navegador real** (Chromium con Playwright) con un proyecto mínimo: una comparación `%IW0.100 > 5000` que enciende `%Q0.0`. Al mover el deslizador por encima de 5000 se muestra el valor, el rung se energiza y la salida se enciende; al bajarlo se apaga. Sin errores de consola.
 - Si el repositorio recibe cambios de otra sesión mientras se trabaja, conviene hacer `git pull` antes de editar `docs/RESUMEN.md`: esta sesión descubrió que su copia local estaba desactualizada.
+
+### Fase 7 — Edición del ladder dentro del programa (5 de diciembre)
+
+A pedido del usuario: poder modificar y guardar el programa dentro de `smbp-web`, con una lista de bloques disponibles y poder dibujar y borrar los conectores.
+
+- **Módulo `src/edit.rs`**: edita el **texto XML original** usando los rangos de bytes de `roxmltree`; no reescribe el archivo. Así la configuración de hardware, los temporizadores, los contadores y todo lo que el programa no interpreta quedan intactos (hay un test que lo comprueba). Cada resultado se vuelve a leer antes de aceptarlo; si no se puede leer, se rechaza.
+- **Operaciones**: colocar un elemento (si la celda tenía un cable, lo reemplaza), borrar, cambiar dirección/expresión/conexiones izquierda y derecha, **alternar el conector vertical** entre una celda y la de abajo, agregar y borrar rungs. Los elementos nuevos copian el formato exacto de otro elemento del mismo tipo del archivo (si existe), con el símbolo y el comentario vacíos.
+- **Conector vertical**: se codifica como `Down` en el elemento de arriba y `Up` en el de abajo, en la columna de salida. Si la celda de abajo está vacía se crea un elemento `VerticalLine` auxiliar, que se borra solo al quitar el conector. Al unir dos filas, la salida derecha de la rama de abajo se quita si no lleva a nada (así no queda «colgando»). Con eso se arma un paralelo (OR) y el simulador lo resuelve bien: hay un test que dibuja `%I0.0` en paralelo con `%I0.1` y comprueba la salida.
+- **Validaciones**: contactos y bobinas exigen dirección; comparaciones y operaciones exigen expresión; no se pisa un elemento que ocupa celdas vecinas; los bloques de 2 columnas deben entrar en la grilla de 11.
+- **Servidor (`web.rs`)**: `POST /api/edit?op=place|delete|set|vlink|addrung|delrung|undo` y `POST /api/save?mode=copy|overwrite`. Cada cambio recarga el proyecto (el simulador se reinicia, pero se conservan entradas forzadas, enlaces y velocidad) e incrementa una revisión; la página se vuelve a cargar sola. Hay historial para **deshacer** (hasta 100 pasos). **Guardar copia** escribe `nombre_editado.smbp` junto al original; **Guardar sobre el original** crea antes `nombre.smbp.bak` (sólo la primera vez, para no pisar la copia buena) y conserva el BOM UTF-8 si el original lo tenía.
+- **Interfaz (`live.js`)**: botón «✎ Modo edición». Con él activo aparecen sobre cada rung las celdas clicables (una fila extra libre para agregar ramas), las herramientas **Seleccionar**, **Conector vertical** y **Borrar**, la **lista de bloques** (contacto NA y NC, flanco de subida y bajada, bobina, bobina negada, Set, Reset, comparación, operación y cable horizontal; temporizador, contador y tambor aparecen deshabilitados), campos de dirección y expresión, un panel del elemento seleccionado (cambiar dirección o expresión, conexiones izquierda/derecha, borrar elemento o rung, agregar rung) y los botones Deshacer, Guardar copia y Guardar sobre el original. Muestra «● cambios sin guardar».
+- **Probado en un navegador real** (Chromium con Playwright): se activó el modo edición, se colocó un contacto `%I0.1` en la segunda fila, se unió en paralelo con el conector vertical, se forzó `%I0.1` y la salida se encendió con el rung energizado; un error (bobina sin dirección) mostró su mensaje; se guardó una copia y se deshizo el último cambio.
+- Tests nuevos en `tests/edicion.rs` (10). En total `cargo test` pasa **61 tests** desde un clon limpio de `main` (a mano, no se miró GitHub Actions).
+- **Un tropiezo de la sesión:** los archivos se subieron en varios commits y por unos minutos `main` quedó sin compilar (`web_main.rs` ya llamaba a `enable_edit`, que todavía no estaba en `web.rs`). Se resolvió con el commit siguiente; la lección es subir los cambios que dependen entre sí en un solo commit.
 
 ## 3. Cómo se interpreta el archivo `.smbp`
 
@@ -93,6 +107,12 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 - **Enlaces**: una entrada vale 1 si está forzada a mano **o** si alguna salida enlazada a ella vale 1. El enlace tiene un scan de retraso, como un cableado real.
 - Los cables se pintan según la energía de su nodo, así se ve hasta dónde llega la energía y dónde se corta.
 
+### Edición (`edit.rs`, ver fase 7)
+
+- La fuente de verdad durante la edición es el **texto XML**: `Live` guarda el XML actual y, tras cada operación, lo vuelve a interpretar y reconstruye el simulador y la página. El historial para deshacer son copias de ese texto.
+- Los rungs se identifican por la posición del POU y del rung en el XML, que coincide con el orden en que se leen.
+- Un elemento se busca por la celda que cubre (los bloques anchos o altos cubren varias celdas), y el conector vertical se aplica en la columna de salida del elemento.
+
 ## 5. Errores encontrados y cómo se resolvieron
 
 | Qué pasó | Causa | Solución |
@@ -103,34 +123,42 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 | Un HTML viejo seguía mostrando un aviso ya corregido. | El `.html` es un archivo estático: no cambia al actualizar el programa. | Hay que volver a generarlo con `smbp-view` después de actualizar. |
 | El usuario generó el HTML y no podía simular ni veía un botón para hacerlo. | Usó `smbp-view`, que sólo dibuja. La simulación es de `smbp-web`. | Se le indicó ejecutar `cargo run --release --bin smbp-web -- "ruta\proyecto.smbp"` en la carpeta del repo (con `--puerto N` si el 8080 está ocupado). Pendiente: que `smbp-view` avise que no simula. |
 | El deslizador analógico llegaba a 10000 aunque el módulo estaba configurado de 0 a 1000. | El rango estaba fijo en el código. | Se lee el mínimo y máximo del `.smbp` (ver fase 6). |
+| Al editar, «poner un contacto sobre un cable» daba error de celda ocupada. | El test asumía que no se podía; pero reemplazar el elemento de la misma celda es el flujo normal. | Se reemplaza el elemento ancla de la celda y se conservan sus conectores verticales; sólo se rechaza pisar un elemento vecino. |
 
 ## 6. Qué está verificado
 
 - **46 tests automáticos** pasaron (`cargo test`) hasta la fase 4: lector, validación de grilla, dibujo, memoria, expresiones, bloques, simulación (enclavamiento, TON, contador, comparación/operación, flanco), guion, API web, enlaces y un servidor real por socket. GitHub Actions los corre en cada cambio.
-- Los **3 tests de la fase 5** (`tests/elementos_extra.rs`) se compilaron y pasaron en la fase 6. Con las pruebas analógicas, `cargo test` suma **51 tests** en verde (a mano, no en GitHub Actions: conviene mirar también el resultado del CI).
+- Los **3 tests de la fase 5** (`tests/elementos_extra.rs`) se compilaron y pasaron en la fase 6. Con las pruebas analógicas y las de edición, `cargo test` suma **61 tests** en verde desde un clon limpio de `main` (a mano, no en GitHub Actions: conviene mirar también el resultado del CI).
 - Contra **dos proyectos reales** (37 rungs en total) todas las conexiones cierran y el dibujo coincide con la lista de instrucciones de cada rung. Otro proyecto del usuario (control de bombas de agua, 7 POU y 30 rungs) y uno de un amigo también se abrieron correctamente en su computadora.
-- La página en vivo se probó en un navegador real: pulsar mientras se mantiene, fijo, enlaces y coloreado de cables, sin errores de consola. El usuario confirmó que anda con su proyecto de bombeo con variador (14 entradas y 10 salidas digitales).
+- La página en vivo se probó en un navegador real: pulsar mientras se mantiene, fijo, enlaces y coloreado de cables, sin errores de consola. El usuario confirmó que anda con su proyecto de bombeo con variador (14 entradas y 10 salidas digitales) y con el rango de las analógicas.
+- La **edición** se probó con tests y en un navegador real sobre un proyecto mínimo armado a mano.
 
 ## 7. Límites conocidos y pendientes
 
 - **No se comparó contra el simulador oficial ni contra un controlador real.** Todo se verificó con los archivos de ejemplo y con tests propios; conviene contrastar proyectos importantes con Machine Expert Basic.
+- **Lo editado no se abrió todavía en Machine Expert Basic.** No se sabe si lo acepta sin quejas. Dos riesgos concretos: (1) las **instrucciones IL** de cada rung no se recalculan, así que un rung editado puede quedar con IL que no corresponde al dibujo; (2) los elementos nuevos copian el formato de otro del mismo tipo, pero si no hay ninguno se arma un formato mínimo (campos `ElementType`, `Descriptor`, `Comment`, `Symbol`, `Row`, `Column`, `ChosenConnection`) que podría faltarle datos que la herramienta oficial espera. También es una suposición que el elemento auxiliar `VerticalLine` sin `Left` sea válido. Por eso conviene **guardar una copia, no sobre el original**, y abrirla en Machine Expert Basic para comprobarla.
+- No se pueden **crear** temporizadores, contadores ni tambores: necesitan una entrada en las secciones `Timers`, `Counters` o `Drums` y sus pines. Sí se pueden borrar los existentes (la configuración queda en el proyecto).
+- No se mueven elementos (se borra y se vuelve a colocar), no hay copiar y pegar ni edición de comentarios y símbolos, y no se editan la configuración de hardware ni las E/S.
+- La edición sólo está disponible si el `.smbp` es UTF-8 (con o sin BOM); un UTF-16 se puede simular pero no editar.
 - Tipos de elemento nunca vistos en archivos reales: `FallingEdge` y `NegatedCoil` están previstos por analogía (y tienen tests con fixtures mínimos que pasan, pero no se vieron en un archivo real). Otros bloques de la M221 (PID, registros de desplazamiento, etc.) y las subrutinas se muestran como «tipo desconocido» y el simulador avisa que no los soporta.
 - No está simulado: números reales (`%MF`), contadores rápidos `%HSC`, PWM/PLS, mensajes `%MSG`, ni la imagen de E/S al inicio y fin del scan (las salidas se escriben al instante).
-- Las entradas analógicas tienen deslizador con el rango mínimo–máximo del `.smbp` (valor crudo), pero **sin conversión a voltios** ni enlace salida analógica → entrada analógica. La lectura del rango depende de que las etiquetas del XML contengan `min` y `max`; no se verificó con el archivo real.
+- Las entradas analógicas tienen deslizador con el rango mínimo–máximo del `.smbp` (valor crudo), pero **sin conversión a voltios** ni enlace salida analógica → entrada analógica.
 - Si el `.smbp` fuera un ZIP en vez de XML plano, el lector avisa pero todavía no lo abre.
-- Ideas a futuro: compilar a WebAssembly para usar el lector en el simulador web, poder editar o crear `.smbp` (requiere conservar todo el XML original para no perder la configuración de hardware) y mostrar el ladder en vivo también en `smbp-view`.
+- Ideas a futuro: compilar a WebAssembly para usar el lector en el simulador web y mostrar el ladder en vivo también en `smbp-view`.
 
 ## 8. Próximos pasos sugeridos (ordenados)
 
-Pensados para una sesión que **sí pueda compilar** (`cargo build && cargo test`) antes de subir nada:
+Pensados para una sesión que **sí pueda compilar** (`cargo build && cargo test`) antes de subir nada. Si varios archivos dependen entre sí, subirlos **en un solo commit**.
 
-1. **Confirmar con el proyecto real que el rango analógico se lee** (mirar la línea «analógica ...» al iniciar `smbp-web`) y mirar el resultado de GitHub Actions. Si dice «por defecto», ajustar `read_analog_ranges` a las etiquetas reales del XML.
-2. **Que `smbp-view` avise** (en consola y en el HTML) que no simula y que para eso se usa `smbp-web`.
-3. **Abrir `.smbp` en formato ZIP** (hoy el lector sólo avisa).
-4. **Enlace salida analógica → entrada analógica** y, si hace falta, mostrar la conversión a voltios.
-5. **Números reales `%MF`** en `memory.rs` y `expr.rs`.
-6. **Energía en vivo en `smbp-view`**, reutilizando el coloreado que ya existe en `smbp-web`.
-7. Conseguir un `.smbp` real que use `FallingEdge`/`NegatedCoil` para confirmar su XML.
+1. **Abrir en Machine Expert Basic una copia editada** (por ejemplo, el proyecto de bombeo con un contacto agregado) y anotar si la acepta y qué dice. Según el resultado: regenerar las instrucciones IL del rung editado, o ajustar el formato de los elementos nuevos.
+2. **Crear temporizadores, contadores y tambores** desde la edición (alta en `Timers`/`Counters`/`Drums` + el bloque en el rung).
+3. **Mover elementos** y copiar/pegar; editar símbolos y comentarios.
+4. **Que `smbp-view` avise** (en consola y en el HTML) que no simula ni edita y que para eso se usa `smbp-web`.
+5. Mirar el resultado de GitHub Actions del último commit.
+6. **Abrir `.smbp` en formato ZIP** (hoy el lector sólo avisa).
+7. **Enlace salida analógica → entrada analógica** y, si hace falta, mostrar la conversión a voltios.
+8. **Números reales `%MF`** en `memory.rs` y `expr.rs`.
+9. Conseguir un `.smbp` real que use `FallingEdge`/`NegatedCoil` para confirmar su XML.
 
 Nota: la «imagen de E/S del scan» (leer entradas al inicio y escribir salidas al final) se descartó por ahora. El simulador es de un solo hilo y las entradas sólo cambian entre scans, así que casi no cambiaría el comportamiento observable.
 
@@ -148,10 +176,11 @@ src/blocks.rs     temporizador, contador y tambor
 src/sim.rs        motor de scan
 src/script.rs     guion de texto para el simulador
 src/sim_main.rs   programa smbp-sim
-src/web.rs        servidor local y estado en vivo
+src/edit.rs       edición del ladder sobre el texto XML original
+src/web.rs        servidor local, estado en vivo, edición y guardado
 src/web/          página en vivo (live.js, live.css)
 src/web_main.rs   programa smbp-web
-tests/            tests de lectura, simulación, bloques MULTIFB, web y elementos extra
+tests/            tests de lectura, simulación, bloques MULTIFB, web, edición y elementos extra
 examples/         guion de ejemplo para smbp-sim
 .github/          integración continua (cargo test)
 ```
