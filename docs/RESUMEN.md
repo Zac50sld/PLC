@@ -78,6 +78,15 @@ A pedido del usuario: poder modificar y guardar el programa dentro de `smbp-web`
 - Tests nuevos en `tests/edicion.rs` (10). En total `cargo test` pasa **61 tests** desde un clon limpio de `main` (a mano, no se miró GitHub Actions).
 - **Un tropiezo de la sesión:** los archivos se subieron en varios commits y por unos minutos `main` quedó sin compilar (`web_main.rs` ya llamaba a `enable_edit`, que todavía no estaba en `web.rs`). Se resolvió con el commit siguiente; la lección es subir los cambios que dependen entre sí en un solo commit.
 
+### Fase 8 — Aviso de vista estática y verificación (6 de diciembre)
+
+Una nueva sesión retomó el trabajo donde lo dejó la fase 7. Qué se hizo:
+
+- Se instaló Rust (cargo 1.75, por `apt`) y se comprobó que `cargo test` pasa completo en `main` (61 tests) antes de tocar nada.
+- **`smbp-view` ahora avisa que no simula ni edita**: la consola imprime una nota al terminar y el HTML trae un recuadro en el menú lateral que manda a `smbp-web` (cierra el paso 4 de la lista anterior).
+- Test nuevo `html_avisa_que_es_estatico` en `tests/lectura.rs`. En total `cargo test` pasa **62 tests** desde un clon limpio (a mano, no se miró GitHub Actions).
+- **Un tropiezo de la sesión (repetido):** el cambio se subió en dos commits y por unos minutos `main` tuvo un test que fallaba (`html_avisa_que_es_estatico` sin el cambio de `html.rs`). Se corrigió con el commit siguiente. Antes de subir conviene listar los archivos con `git status` y subir todos juntos.
+
 ## 3. Cómo se interpreta el archivo `.smbp`
 
 El `.smbp` que se leyó es un XML (`ProjectDescriptor`). Cada rung es una grilla de filas × 11 columnas (la 0 junto al riel izquierdo, la 10 para las salidas):
@@ -117,18 +126,18 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 
 | Qué pasó | Causa | Solución |
 |---|---|---|
-| El validador marcaba conexiones sin cerrar en contadores y tambor. | Se suponía que `Left`/`Right` de un bloque se referían al pin de la primera fila. En realidad significan «algún pin de entrada/salida está conectado» (el tambor se alimenta por `U`, fila 1). | El validador y el dibujo ahora revisan cada pin por su fila. |
+| El validador marcaba conexiones sin cerrar en contadores y tambor. | Se supónía que `Left`/`Right` de un bloque se referían al pin de la primera fila. En realidad significan «algún pin de entrada/salida está conectado» (el tambor se alimenta por `U`, fila 1). | El validador y el dibujo ahora revisan cada pin por su fila. |
 | Dos rungs `MULTIFB` mostraban «Conexiones sin cerrar» (`%TM4` y `%TM6`). | En esos rungs el temporizador viene con `Left` y sin `Right`, aunque su salida `Q` está cableada. El validador exigía el `Right`. | Un bloque alimenta por sus pines de salida aunque no traiga `Right`. Hay tests de regresión. Los avisos ahora dicen fila y columna. |
 | El primer guion de prueba del simulador no activaba `%TM0`. | No era un error del simulador: otro rung escribe `%M22` en cada scan y pisaba la entrada forzada. | Se usó `%M5`, que sólo cambia por sus propias condiciones. |
 | Un HTML viejo seguía mostrando un aviso ya corregido. | El `.html` es un archivo estático: no cambia al actualizar el programa. | Hay que volver a generarlo con `smbp-view` después de actualizar. |
-| El usuario generó el HTML y no podía simular ni veía un botón para hacerlo. | Usó `smbp-view`, que sólo dibuja. La simulación es de `smbp-web`. | Se le indicó ejecutar `cargo run --release --bin smbp-web -- "ruta\proyecto.smbp"` en la carpeta del repo (con `--puerto N` si el 8080 está ocupado). Pendiente: que `smbp-view` avise que no simula. |
+| El usuario generó el HTML y no podía simular ni veía un botón para hacerlo. | Usó `smbp-view`, que sólo dibuja. La simulación es de `smbp-web`. | Se le indicó ejecutar `cargo run --release --bin smbp-web -- "ruta\proyecto.smbp"` en la carpeta del repo (con `--puerto N` si el 8080 está ocupado). `smbp-view` ya avisa que no simula (fase 8). |
 | El deslizador analógico llegaba a 10000 aunque el módulo estaba configurado de 0 a 1000. | El rango estaba fijo en el código. | Se lee el mínimo y máximo del `.smbp` (ver fase 6). |
 | Al editar, «poner un contacto sobre un cable» daba error de celda ocupada. | El test asumía que no se podía; pero reemplazar el elemento de la misma celda es el flujo normal. | Se reemplaza el elemento ancla de la celda y se conservan sus conectores verticales; sólo se rechaza pisar un elemento vecino. |
 
 ## 6. Qué está verificado
 
 - **46 tests automáticos** pasaron (`cargo test`) hasta la fase 4: lector, validación de grilla, dibujo, memoria, expresiones, bloques, simulación (enclavamiento, TON, contador, comparación/operación, flanco), guion, API web, enlaces y un servidor real por socket. GitHub Actions los corre en cada cambio.
-- Los **3 tests de la fase 5** (`tests/elementos_extra.rs`) se compilaron y pasaron en la fase 6. Con las pruebas analógicas y las de edición, `cargo test` suma **61 tests** en verde desde un clon limpio de `main` (a mano, no en GitHub Actions: conviene mirar también el resultado del CI).
+- Los **3 tests de la fase 5** (`tests/elementos_extra.rs`) se compilaron y pasaron en la fase 6. Con las pruebas analógicas, las de edición y el test de la fase 8, `cargo test` suma **62 tests** en verde desde un clon limpio de `main` (a mano, no en GitHub Actions: conviene mirar también el resultado del CI).
 - Contra **dos proyectos reales** (37 rungs en total) todas las conexiones cierran y el dibujo coincide con la lista de instrucciones de cada rung. Otro proyecto del usuario (control de bombas de agua, 7 POU y 30 rungs) y uno de un amigo también se abrieron correctamente en su computadora.
 - La página en vivo se probó en un navegador real: pulsar mientras se mantiene, fijo, enlaces y coloreado de cables, sin errores de consola. El usuario confirmó que anda con su proyecto de bombeo con variador (14 entradas y 10 salidas digitales) y con el rango de las analógicas.
 - La **edición** se probó con tests y en un navegador real sobre un proyecto mínimo armado a mano.
@@ -153,7 +162,7 @@ Pensados para una sesión que **sí pueda compilar** (`cargo build && cargo test
 1. **Abrir en Machine Expert Basic una copia editada** (por ejemplo, el proyecto de bombeo con un contacto agregado) y anotar si la acepta y qué dice. Según el resultado: regenerar las instrucciones IL del rung editado, o ajustar el formato de los elementos nuevos.
 2. **Crear temporizadores, contadores y tambores** desde la edición (alta en `Timers`/`Counters`/`Drums` + el bloque en el rung).
 3. **Mover elementos** y copiar/pegar; editar símbolos y comentarios.
-4. **Que `smbp-view` avise** (en consola y en el HTML) que no simula ni edita y que para eso se usa `smbp-web`.
+4. ~~Que `smbp-view` avise que no simula ni edita~~ (hecho en la fase 8).
 5. Mirar el resultado de GitHub Actions del último commit.
 6. **Abrir `.smbp` en formato ZIP** (hoy el lector sólo avisa).
 7. **Enlace salida analógica → entrada analógica** y, si hace falta, mostrar la conversión a voltios.
