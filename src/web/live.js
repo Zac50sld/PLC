@@ -13,6 +13,30 @@
   let ui = null;
   const latched = {};
 
+  // --- edición ---------------------------------------------------------------------
+  const PALETTE = [
+    ['NormalContact', 'Contacto normalmente abierto  \u2524 \u251c', 'addr'],
+    ['NegatedContact', 'Contacto normalmente cerrado  \u2524/\u251c', 'addr'],
+    ['RisingEdge', 'Flanco de subida', 'addr'],
+    ['FallingEdge', 'Flanco de bajada', 'addr'],
+    ['Coil', 'Bobina  ( )', 'addr'],
+    ['NegatedCoil', 'Bobina negada  (/)', 'addr'],
+    ['SetCoil', 'Bobina Set  (S)', 'addr'],
+    ['ResetCoil', 'Bobina Reset  (R)', 'addr'],
+    ['Comparison', 'Comparación  [ %MW0 > 5 ]', 'expr'],
+    ['Operation', 'Operación  [ %MW0 := 5 ]', 'expr'],
+    ['Line', 'Cable horizontal', 'none'],
+  ];
+  const SOON = ['Temporizador (TM)', 'Contador (C)', 'Tambor (DRUM)'];
+  const SIZE = { Timer: [2, 2], Counter: [2, 4], Drum: [2, 2], Comparison: [2, 1], Operation: [2, 1] };
+  const COLS = 11, CW = 96, CH = 64, PL = 24, PT = 12;
+  const ed = { on: false, tool: 'select', desc: '', expr: '', sel: null };
+  try { Object.assign(ed, JSON.parse(sessionStorage.getItem('smbpEd') || '{}')); } catch (e) { /* sin almacenamiento */ }
+  const saveEd = () => {
+    try { sessionStorage.setItem('smbpEd', JSON.stringify(ed)); } catch (e) { /* sin almacenamiento */ }
+  };
+  const rungSvgs = [];
+
   // --- coloreado de los rungs según la energía de cada nodo ---------------------
   const WIDE = { Timer: 2, Counter: 2, Drum: 2, Comparison: 2, Operation: 2 };
   const ACTIONS = new Set(['Coil', 'SetCoil', 'ResetCoil', 'NegatedCoil', 'Operation']);
@@ -20,6 +44,8 @@
   document.querySelectorAll('article.rung').forEach((a) => {
     const m = /^pou-(\d+)-rung-(\d+)$/.exec(a.id);
     if (!m) return;
+    const svgEl = a.querySelector('svg.rung-svg');
+    if (svgEl) rungSvgs.push({ pi: +m[1], ri: +m[2], svg: svgEl });
     const list = [];
     a.querySelectorAll('g.el-g').forEach((g) => {
       const kind = g.dataset.kind, row = +g.dataset.row, col = +g.dataset.col;
@@ -73,6 +99,188 @@
     return d;
   };
 
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  const elAt = (pi, ri, row, col) =>
+    ((info.layout || {})[pi + '-' + ri] || []).find((e) => {
+      const [w, h] = SIZE[e[2]] || [1, 1];
+      return row >= e[0] && row < e[0] + h && col >= e[1] && col < e[1] + w;
+    });
+  const rungLabel = (pi, ri) => 'POU ' + (info.pous[pi] || pi) + ' \u00b7 rung ' + ri;
+
+  async function editCall(params) {
+    ui.msg.textContent = '';
+    try {
+      const r = await fetch('/api/edit?' + new URLSearchParams(params), { method: 'POST' });
+      const j = await r.json();
+      if (!r.ok) { ui.msg.textContent = '\u26a0 ' + (j.error || 'error'); return false; }
+      saveEd();
+      location.reload();
+      return true;
+    } catch (e) {
+      ui.msg.textContent = '\u26a0 sin conexi\u00f3n con el servidor';
+      return false;
+    }
+  }
+
+  async function saveCall(mode) {
+    if (mode === 'overwrite' && !confirm('Se reemplaza el archivo original (la primera vez se crea una copia .bak). \u00bfSeguir?')) return;
+    try {
+      const r = await fetch('/api/save?mode=' + mode, { method: 'POST' });
+      const j = await r.json();
+      ui.msg.textContent = r.ok ? '\u2714 Guardado en: ' + j.path : '\u26a0 ' + (j.error || 'error');
+    } catch (e) {
+      ui.msg.textContent = '\u26a0 sin conexi\u00f3n con el servidor';
+    }
+  }
+
+  function onCell(pi, ri, row, col) {
+    const e = elAt(pi, ri, row, col);
+    const base = { pou: pi, rung: ri, row, col };
+    if (ed.tool === 'erase') {
+      if (e) editCall({ op: 'delete', ...base }); else ui.msg.textContent = 'No hay nada para borrar ah\u00ed.';
+      return;
+    }
+    if (ed.tool === 'vlink') { editCall({ op: 'vlink', ...base }); return; }
+    if (ed.tool.startsWith('place:')) {
+      const kind = ed.tool.slice(6);
+      const need = (PALETTE.find((x) => x[0] === kind) || [])[2];
+      const p = { op: 'place', ...base, kind };
+      if (need === 'addr') p.desc = ed.desc;
+      if (need === 'expr') p.expr = ed.expr;
+      editCall(p);
+      return;
+    }
+    ed.sel = { pi, ri, row, col };
+    saveEd();
+    buildOverlay();
+    showProps();
+  }
+
+  function clearOverlay() {
+    document.querySelectorAll('g.ed').forEach((g) => g.remove());
+    rungSvgs.forEach((r) => {
+      if (r.vb0) { r.svg.setAttribute('viewBox', r.vb0); r.svg.setAttribute('height', r.h0); r.svg.setAttribute('width', r.w0); }
+    });
+  }
+
+  function buildOverlay() {
+    clearOverlay();
+    document.body.classList.toggle('editing', ed.on);
+    if (!ed.on) return;
+    rungSvgs.forEach((r) => {
+      const els = (info.layout || {})[r.pi + '-' + r.ri] || [];
+      const rows = Math.max(1, ...els.map((e) => e[0] + (SIZE[e[2]] || [1, 1])[1])) + 1;
+      const svg = r.svg;
+      if (!r.vb0) { r.vb0 = svg.getAttribute('viewBox'); r.h0 = svg.getAttribute('height'); r.w0 = svg.getAttribute('width'); }
+      const vb = r.vb0.split(' ').map(Number);
+      const h = Math.max(vb[3], PT + 8 + rows * CH);
+      const w = Math.max(vb[2], 2 * PL + COLS * CW);
+      svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+      svg.setAttribute('height', h);
+      svg.setAttribute('width', w);
+      const g = document.createElementNS(SVGNS, 'g');
+      g.setAttribute('class', 'ed');
+      for (let row = 0; row < rows; row++) {
+        for (let col = 0; col < COLS; col++) {
+          const rc = document.createElementNS(SVGNS, 'rect');
+          rc.setAttribute('x', PL + col * CW);
+          rc.setAttribute('y', PT + row * CH);
+          rc.setAttribute('width', CW);
+          rc.setAttribute('height', CH);
+          const sel = ed.sel && ed.sel.pi === r.pi && ed.sel.ri === r.ri && ed.sel.row === row && ed.sel.col === col;
+          rc.setAttribute('class', 'cell' + (sel ? ' sel' : ''));
+          rc.addEventListener('click', () => onCell(r.pi, r.ri, row, col));
+          g.append(rc);
+        }
+      }
+      svg.append(g);
+    });
+  }
+
+  function showProps() {
+    const box = ui.props;
+    box.replaceChildren();
+    if (!ed.sel) {
+      box.append(el('div', { className: 'small', textContent: 'Con \u00abSeleccionar\u00bb, toc\u00e1 una celda del ladder para ver y cambiar sus datos.' }));
+      return;
+    }
+    const { pi, ri, row, col } = ed.sel;
+    const e = elAt(pi, ri, row, col);
+    box.append(el('div', { className: 'small', textContent: rungLabel(pi, ri) + ' \u00b7 celda (fila ' + row + ', col ' + col + ')' }));
+    if (e) {
+      const kind = e[2];
+      const pal = PALETTE.find((x) => x[0] === kind);
+      box.append(el('div', {}, el('b', { textContent: kind })));
+      const d = el('input', { type: 'text', value: e[3], placeholder: 'direcci\u00f3n' });
+      const x = el('input', { type: 'text', value: e[4], placeholder: 'expresi\u00f3n' });
+      if (pal && pal[2] === 'addr') box.append(el('label', {}, 'Direcci\u00f3n ', d));
+      if (pal && pal[2] === 'expr') box.append(el('label', {}, 'Expresi\u00f3n ', x));
+      const l = el('input', { type: 'checkbox', checked: !!e[5] });
+      const rr = el('input', { type: 'checkbox', checked: !!e[6] });
+      box.append(el('div', {}, el('label', {}, l, ' recibe por la izquierda  '), el('label', {}, rr, ' sale por la derecha')));
+      const apply = el('button', { className: 'btn', textContent: 'Aplicar' });
+      apply.onclick = () => {
+        const p = { op: 'set', pou: pi, rung: ri, row: e[0], col: e[1], left: l.checked ? 1 : 0, right: rr.checked ? 1 : 0 };
+        if (pal && pal[2] === 'addr') p.desc = d.value;
+        if (pal && pal[2] === 'expr') p.expr = x.value;
+        editCall(p);
+      };
+      const del = el('button', { className: 'btn', textContent: 'Borrar elemento' });
+      del.onclick = () => editCall({ op: 'delete', pou: pi, rung: ri, row: e[0], col: e[1] });
+      box.append(el('div', { className: 'bar' }, apply, del));
+    } else {
+      box.append(el('div', { className: 'small', textContent: 'Celda vac\u00eda.' }));
+    }
+    const delr = el('button', { className: 'btn', textContent: 'Borrar este rung' });
+    delr.onclick = () => { if (confirm('\u00bfBorrar el rung completo?')) editCall({ op: 'delrung', pou: pi, rung: ri }); };
+    const addr = el('button', { className: 'btn', textContent: '+ Rung al final del POU' });
+    addr.onclick = () => editCall({ op: 'addrung', pou: pi });
+    box.append(el('div', { className: 'bar' }, addr, delr));
+  }
+
+  function buildEditor() {
+    ui.msg = el('div', { className: 'small msg' });
+    ui.dirty = el('span', { className: 'small dirty' });
+    const tog = el('button', { className: 'btn' + (ed.on ? ' active' : ''), textContent: '\u270e Modo edici\u00f3n' });
+    tog.onclick = () => { ed.on = !ed.on; saveEd(); build(); buildOverlay(); if (ed.on) showProps(); };
+    panel.append(el('div', { className: 'bar', style: 'margin-top:8px' }, tog, ui.dirty));
+    if (!ed.on) return;
+    const toolBtn = (id, text) => {
+      const b = el('button', { className: 'btn' + (ed.tool === id ? ' active' : ''), textContent: text });
+      b.onclick = () => { ed.tool = id; saveEd(); build(); buildOverlay(); showProps(); };
+      return b;
+    };
+    panel.append(ui.msg,
+      el('h2', { textContent: 'Herramientas' }),
+      el('div', { className: 'bar' }, toolBtn('select', 'Seleccionar'), toolBtn('vlink', 'Conector vertical \u2195'), toolBtn('erase', 'Borrar')),
+      el('div', { className: 'small', textContent: 'Conector vertical: toc\u00e1 una celda para unirla con la de abajo (o separarla si ya est\u00e1 unida). As\u00ed se arman los paralelos.' }),
+      el('h2', { textContent: 'Bloques' }));
+    const list = el('div', { className: 'palette' });
+    PALETTE.forEach(([kind, text]) => list.append(toolBtn('place:' + kind, text)));
+    SOON.forEach((t) => list.append(el('button', { className: 'btn', disabled: true, title: 'Todav\u00eda no se pueden crear desde ac\u00e1: necesitan configuraci\u00f3n propia en el proyecto.', textContent: t + ' \u2014 pr\u00f3ximamente' })));
+    panel.append(list);
+    const d = el('input', { type: 'text', value: ed.desc, placeholder: '%I0.0, %Q0.1, %M5...' });
+    d.oninput = () => { ed.desc = d.value; saveEd(); };
+    const x = el('input', { type: 'text', value: ed.expr, placeholder: '%MW0 > 5' });
+    x.oninput = () => { ed.expr = x.value; saveEd(); };
+    panel.append(
+      el('div', {}, el('label', {}, 'Direcci\u00f3n para contactos y bobinas ', d)),
+      el('div', {}, el('label', {}, 'Expresi\u00f3n para comparaciones y operaciones ', x)),
+      el('div', { className: 'small', textContent: 'Eleg\u00ed un bloque y toc\u00e1 una celda del ladder para colocarlo (si ya hab\u00eda un cable, lo reemplaza).' }),
+      el('h2', { textContent: 'Elemento seleccionado' }));
+    ui.props = el('div');
+    panel.append(ui.props);
+    const undo = el('button', { className: 'btn', textContent: '\u21b6 Deshacer' });
+    undo.onclick = () => editCall({ op: 'undo' });
+    const copy = el('button', { className: 'btn', textContent: 'Guardar copia' });
+    copy.onclick = () => saveCall('copy');
+    const over = el('button', { className: 'btn', textContent: 'Guardar sobre el original' });
+    over.onclick = () => saveCall('overwrite');
+    panel.append(el('h2', { textContent: 'Archivo' }), el('div', { className: 'bar' }, undo, copy, over),
+      el('div', { className: 'small', textContent: 'La copia se guarda junto al original como nombre_editado.smbp. Las instrucciones IL del rung no se recalculan: abr\u00ed el resultado en Machine Expert Basic para comprobarlo.' }));
+    showProps();
+  }
+
   function build() {
     panel.innerHTML = '';
     ui = { inLeds: [], outLeds: [], inRows: [], ainVals: [], aoutVals: [], linksKey: '' };
@@ -88,6 +296,7 @@
     ui.time = el('div', { className: 'small' });
     panel.append(el('h2', { textContent: 'Simulación en vivo' }),
       el('div', { className: 'bar' }, ui.play, reset, speed), ui.time);
+    if (info.edit) buildEditor();
 
     // Entradas
     const tin = el('table');
@@ -171,6 +380,8 @@
   }
 
   function render(st) {
+    if (info.edit && st.rev !== info.rev) { location.reload(); return; }
+    if (ui.dirty) ui.dirty.textContent = st.dirty ? '\u25cf cambios sin guardar' : '';
     ui.paused = st.paused;
     ui.play.textContent = st.paused ? '▶ Seguir' : '⏸ Pausar';
     ui.speed.value = String(st.speed);
@@ -218,5 +429,5 @@
     setTimeout(poll, 120);
   }
 
-  fetch('/api/info').then((r) => r.json()).then((i) => { info = i; build(); poll(); });
+  fetch('/api/info').then((r) => r.json()).then((i) => { info = i; build(); buildOverlay(); poll(); });
 })();
