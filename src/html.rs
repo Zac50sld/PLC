@@ -73,7 +73,12 @@ pub fn render_project_html(project: &Project, source: &str) -> String {
 
     // Navegación.
     h.push_str("<nav>");
-    let _ = write!(h, "<h1>{}</h1><div class=\"meta\">{}</div><ul>", esc(title), esc(source));
+    let _ = write!(h, "<h1>{}</h1><div class=\"meta\">{}</div>", esc(title), esc(source));
+    h.push_str(
+        "<div class=\"meta\" style=\"margin:8px 0;padding:6px 8px;border:1px solid var(--muted);border-radius:6px\">\
+         Vista estática: no simula ni edita. Para simular o editar usá <code>smbp-web</code>.</div>",
+    );
+    h.push_str("<ul>");
     for (pi, pou) in project.pous.iter().enumerate() {
         let _ = write!(
             h,
