@@ -555,8 +555,70 @@ impl Live {
             }
         }
         let pous: Vec<String> = self.project.pous.iter().map(|p| js(&p.name)).collect();
+        let fb_tm: Vec<String> = self
+            .project
+            .timers
+            .iter()
+            .map(|t| {
+                format!(
+                    "{{\"a\":{},\"type\":{},\"preset\":{},\"base\":{}}}",
+                    js(&t.address),
+                    js(&t.kind),
+                    t.preset.unwrap_or(0),
+                    js(t.base.as_deref().unwrap_or(""))
+                )
+            })
+            .collect();
+        let fb_ct: Vec<String> = self
+            .project
+            .counters
+            .iter()
+            .map(|c| format!("{{\"a\":{},\"preset\":{}}}", js(&c.address), c.preset.unwrap_or(0)))
+            .collect();
+        let fb_dr: Vec<String> = self
+            .project
+            .drums
+            .iter()
+            .map(|d| {
+                let bits: Vec<String> = d
+                    .bits
+                    .iter()
+                    .map(|b| {
+                        let st: Vec<String> = b
+                            .steps
+                            .iter()
+                            .map(|x| match x {
+                                StepState::Off => "0",
+                                StepState::On => "1",
+                                StepState::Unavailable => "2",
+                            }
+                            .to_string())
+                            .collect();
+                        format!(
+                            "{{\"i\":{},\"out\":{},\"steps\":[{}]}}",
+                            b.index,
+                            js(b.output.as_deref().unwrap_or("")),
+                            st.join(",")
+                        )
+                    })
+                    .collect();
+                format!(
+                    "{{\"a\":{},\"steps\":{},\"bits\":[{}]}}",
+                    js(&d.address),
+                    d.steps_number.unwrap_or(0),
+                    bits.join(",")
+                )
+            })
+            .collect();
+        let fb = format!(
+            "{{\"tm\":[{}],\"ct\":[{}],\"dr\":[{}],\"bases\":[{}]}}",
+            fb_tm.join(","),
+            fb_ct.join(","),
+            fb_dr.join(","),
+            edit::TIMER_BASES.iter().map(|b| js(b)).collect::<Vec<_>>().join(",")
+        );
         format!(
-            "{{\"inputs\":[{}],\"outputs\":[{}],\"ain\":[{}],\"aout\":[{}],\"symbols\":{{{}}},\"edit\":{},\"rev\":{},\"pous\":[{}],\"layout\":{{{}}}}}",
+            "{{\"inputs\":[{}],\"outputs\":[{}],\"ain\":[{}],\"aout\":[{}],\"symbols\":{{{}}},\"edit\":{},\"rev\":{},\"pous\":[{}],\"layout\":{{{}}},\"fb\":{}}}",
             io(&self.inputs),
             io(&self.outputs),
             names(&self.ain),
@@ -565,7 +627,8 @@ impl Live {
             self.edit.is_some(),
             self.edit.as_ref().map(|e| e.rev).unwrap_or(0),
             pous.join(","),
-            layout.join(",")
+            layout.join(","),
+            fb
         )
     }
 
@@ -687,7 +750,8 @@ fn build_op(q: &HashMap<String, String>) -> Result<edit::Op, String> {
         "0" => Some(false),
         _ => None,
     };
-    let pou = n("pou")?;
+    // Las operaciones sobre la configuración de bloques no dependen de un POU.
+    let pou = if matches!(g("op"), "blockcfg" | "drumcfg") { 0 } else { n("pou")? };
     Ok(match g("op") {
         "addrung" => edit::Op::AddRung { pou },
         "delrung" => edit::Op::DelRung { pou, rung: n("rung")? },
@@ -711,6 +775,20 @@ fn build_op(q: &HashMap<String, String>) -> Result<edit::Op, String> {
             expression: opt("expr"),
             left: tri("left"),
             right: tri("right"),
+        },
+        "blockcfg" => edit::Op::BlockCfg {
+            address: g("addr").to_string(),
+            preset: opt("preset").and_then(|v| v.parse().ok()),
+            base: opt("base"),
+            ttype: opt("type"),
+        },
+        "drumcfg" => edit::Op::DrumCfg {
+            address: g("addr").to_string(),
+            steps: opt("steps").and_then(|v| v.parse().ok()),
+            bit: opt("bit").and_then(|v| v.parse().ok()),
+            output: opt("out"),
+            step: opt("step").and_then(|v| v.parse().ok()),
+            on: tri("on"),
         },
         _ => return Err("operación desconocida".into()),
     })
