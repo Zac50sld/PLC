@@ -25,9 +25,13 @@
     ['ResetCoil', 'Bobina Reset  (R)', 'addr'],
     ['Comparison', 'Comparación  [ %MW0 > 5 ]', 'expr'],
     ['Operation', 'Operación  [ %MW0 := 5 ]', 'expr'],
+    ['Timer', 'Temporizador  %TM  (2\u00d72)', 'blk'],
+    ['Counter', 'Contador  %C  (2\u00d74)', 'blk'],
+    ['Drum', 'Tambor  %DR  (2\u00d72)', 'blk'],
     ['Line', 'Cable horizontal', 'none'],
   ];
-  const SOON = ['Temporizador (TM)', 'Contador (C)', 'Tambor (DRUM)'];
+  const BLK_PREFIX = { Timer: '%TM', Counter: '%C', Drum: '%DR' };
+  const BASE_LABEL = { OneMilliSecond: '1 ms', TenMilliSeconds: '10 ms', OneHundredMilliSeconds: '100 ms', OneSecond: '1 s', OneMinute: '1 min' };
   const SIZE = { Timer: [2, 2], Counter: [2, 4], Drum: [2, 2], Comparison: [2, 1], Operation: [2, 1] };
   const COLS = 11, CW = 96, CH = 64, PL = 24, PT = 12;
   const ed = { on: false, tool: 'select', desc: '', expr: '', sel: null };
@@ -146,6 +150,7 @@
       const need = (PALETTE.find((x) => x[0] === kind) || [])[2];
       const p = { op: 'place', ...base, kind };
       if (need === 'addr') p.desc = ed.desc;
+      if (need === 'blk' && ed.desc.toUpperCase().startsWith(BLK_PREFIX[kind])) p.desc = ed.desc;
       if (need === 'expr') p.expr = ed.expr;
       editCall(p);
       return;
@@ -197,6 +202,58 @@
     });
   }
 
+  function blockForm(box, e) {
+    const kind = e[2], addr = e[3], fb = info.fb || {};
+    const cfgMsg = (t) => box.append(el('div', { className: 'small', textContent: t }));
+    if (kind === 'Timer' || kind === 'Counter') {
+      const c = ((kind === 'Timer' ? fb.tm : fb.ct) || []).find((x) => x.a === addr);
+      if (!c) { cfgMsg(addr + ' no tiene configuraci\u00f3n en el proyecto.'); return; }
+      const pre = el('input', { type: 'number', min: 0, max: kind === 'Timer' ? 9999 : 65535, value: c.preset });
+      box.append(el('h2', { textContent: 'Configuraci\u00f3n de ' + addr }), el('div', {}, el('label', {}, 'Preset ', pre)));
+      const p = { op: 'blockcfg', addr };
+      let ty, bs;
+      if (kind === 'Timer') {
+        ty = el('select');
+        ['TON', 'TOF', 'TP'].forEach((v) => ty.append(el('option', { value: v, textContent: v, selected: v === c.type })));
+        const bases = (fb.bases || []).slice();
+        if (c.base && !bases.includes(c.base)) bases.push(c.base);
+        bs = el('select');
+        bases.forEach((v) => bs.append(el('option', { value: v, textContent: BASE_LABEL[v] || v, selected: v === c.base })));
+        box.append(el('div', {}, el('label', {}, 'Tipo ', ty), ' ', el('label', {}, 'Base ', bs)));
+      }
+      const ok = el('button', { className: 'btn', textContent: 'Guardar configuraci\u00f3n' });
+      ok.onclick = () => editCall({ ...p, preset: pre.value, ...(ty ? { type: ty.value, base: bs.value } : {}) });
+      box.append(el('div', { className: 'bar' }, ok));
+      return;
+    }
+    const c = (fb.dr || []).find((x) => x.a === addr);
+    if (!c) { cfgMsg(addr + ' no tiene configuraci\u00f3n en el proyecto.'); return; }
+    const n = el('input', { type: 'number', min: 1, max: 16, value: c.steps || 2 });
+    const okn = el('button', { className: 'btn', textContent: 'Cambiar pasos' });
+    okn.onclick = () => editCall({ op: 'drumcfg', addr, steps: n.value });
+    box.append(el('h2', { textContent: 'Tambor ' + addr }), el('div', { className: 'bar' }, el('label', {}, 'Pasos ', n), okn));
+    const nextBit = c.bits.reduce((m, b) => Math.max(m, b.i + 1), 0);
+    const rows = c.bits.slice();
+    if (nextBit <= 15) rows.push({ i: nextBit, out: '', steps: [] });
+    const tbl = el('table');
+    const head = el('tr', {}, el('th', { textContent: 'Salida' }));
+    for (let s = 0; s < (c.steps || 2); s++) head.append(el('th', { textContent: s }));
+    tbl.append(head);
+    rows.forEach((b) => {
+      const out = el('input', { type: 'text', value: b.out, placeholder: '%M10', size: 7 });
+      out.onchange = () => editCall({ op: 'drumcfg', addr, bit: b.i, out: out.value.trim() });
+      const tr = el('tr', {}, el('td', {}, out));
+      for (let s = 0; s < (c.steps || 2); s++) {
+        const st = b.steps[s] || 0;
+        const cb = el('input', { type: 'checkbox', checked: st === 1, disabled: st === 2 });
+        cb.onchange = () => editCall({ op: 'drumcfg', addr, bit: b.i, step: s, on: cb.checked ? 1 : 0 });
+        tr.append(el('td', {}, cb));
+      }
+      tbl.append(tr);
+    });
+    box.append(tbl, el('div', { className: 'small', textContent: 'La \u00faltima fila es una salida nueva: escrib\u00ed su bit (%Q o %M) y marc\u00e1 en qu\u00e9 pasos se activa.' }));
+  }
+
   function showProps() {
     const box = ui.props;
     box.replaceChildren();
@@ -228,6 +285,7 @@
       const del = el('button', { className: 'btn', textContent: 'Borrar elemento' });
       del.onclick = () => editCall({ op: 'delete', pou: pi, rung: ri, row: e[0], col: e[1] });
       box.append(el('div', { className: 'bar' }, apply, del));
+      if (BLK_PREFIX[kind]) blockForm(box, e);
     } else {
       box.append(el('div', { className: 'small', textContent: 'Celda vac\u00eda.' }));
     }
@@ -257,14 +315,13 @@
       el('h2', { textContent: 'Bloques' }));
     const list = el('div', { className: 'palette' });
     PALETTE.forEach(([kind, text]) => list.append(toolBtn('place:' + kind, text)));
-    SOON.forEach((t) => list.append(el('button', { className: 'btn', disabled: true, title: 'Todav\u00eda no se pueden crear desde ac\u00e1: necesitan configuraci\u00f3n propia en el proyecto.', textContent: t + ' \u2014 pr\u00f3ximamente' })));
     panel.append(list);
     const d = el('input', { type: 'text', value: ed.desc, placeholder: '%I0.0, %Q0.1, %M5...' });
     d.oninput = () => { ed.desc = d.value; saveEd(); };
     const x = el('input', { type: 'text', value: ed.expr, placeholder: '%MW0 > 5' });
     x.oninput = () => { ed.expr = x.value; saveEd(); };
     panel.append(
-      el('div', {}, el('label', {}, 'Direcci\u00f3n para contactos y bobinas ', d)),
+      el('div', {}, el('label', {}, 'Direcci\u00f3n para contactos, bobinas y bloques (en TM, C y DR, vac\u00edo = la siguiente libre) ', d)),
       el('div', {}, el('label', {}, 'Expresi\u00f3n para comparaciones y operaciones ', x)),
       el('div', { className: 'small', textContent: 'Eleg\u00ed un bloque y toc\u00e1 una celda del ladder para colocarlo (si ya hab\u00eda un cable, lo reemplaza).' }),
       el('h2', { textContent: 'Elemento seleccionado' }));
