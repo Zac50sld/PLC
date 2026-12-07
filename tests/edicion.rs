@@ -72,7 +72,7 @@ fn crear_valida_celdas_y_tipos() {
     });
     assert!(c(9).unwrap_err().contains("ocupada"));
     assert!(c(10).unwrap_err().contains("no entra"));
-    assert!(place(&x, 1, 0, "Timer", "%TM1").is_err(), "temporizador aún no se crea");
+    assert!(place(&x, 1, 0, "Magia", "%TM1").is_err(), "tipo que no se puede crear");
     assert!(place(&x, 1, 0, "NormalContact", "").is_err(), "falta la dirección");
     assert!(apply(&x, &Op::Place {
         pou: 0, rung: 0, row: 1, col: 0, kind: "Comparison".into(), descriptor: None, expression: None,
@@ -212,7 +212,7 @@ fn servidor_edita_simula_deshace_y_guarda() {
     let e = l.handle("/api/edit", "op=place&pou=0&rung=0&row=0&col=9&kind=Comparison&expr=%25MW0%20%3E%205");
     assert_eq!(e.status, 400);
     assert!(e.body.contains("ocupada"), "{}", e.body);
-    assert_eq!(l.handle("/api/edit", "op=place&pou=0&rung=0&row=1&col=1&kind=Timer").status, 400);
+    assert_eq!(l.handle("/api/edit", "op=place&pou=0&rung=0&row=1&col=1&kind=Magia").status, 400);
     assert_eq!(l.handle("/api/edit", "op=volar&pou=0").status, 400);
 
     // Guardar una copia: no toca el original.
@@ -237,4 +237,117 @@ fn servidor_edita_simula_deshace_y_guarda() {
     assert_eq!(std::fs::read_to_string(dir.join("proy.smbp.bak")).unwrap(), x);
     assert_eq!(parse_str(&std::fs::read_to_string(&path).unwrap()).unwrap().pous[0].rungs.len(), 2);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+// --- bloques de función ----------------------------------------------------
+
+fn sin_config() -> String {
+    xml().replace(
+        "<Timers><TimerTM><Address>%TM0</Address><Preset>5</Preset></TimerTM></Timers>",
+        "",
+    )
+}
+
+fn colocar(x: &str, kind: &str, row: usize, col: usize, d: Option<&str>) -> Result<String, String> {
+    apply(x, &Op::Place {
+        pou: 0, rung: 0, row, col,
+        kind: kind.into(),
+        descriptor: d.map(Into::into),
+        expression: None,
+    })
+}
+
+#[test]
+fn temporizador_nuevo_crea_su_configuracion() {
+    let x = colocar(&sin_config(), "Timer", 1, 2, None).unwrap();
+    let p = parse_str(&x).unwrap();
+    let t = p.timer("%TM0").expect("config creada");
+    assert_eq!((t.kind.as_str(), t.preset), ("TON", Some(1)));
+    let e = elementos(&x).into_iter().find(|e| e.kind == ElementKind::Timer).unwrap();
+    assert_eq!((e.row, e.col), (1, 2));
+    assert_eq!(e.descriptor.as_deref(), Some("%TM0"));
+    assert!(x.contains("DATO-INTOCABLE"));
+}
+
+#[test]
+fn bloque_existente_no_duplica_la_configuracion() {
+    let x = colocar(&xml(), "Timer", 1, 2, Some("%TM0")).unwrap();
+    assert_eq!(x.matches("<TimerTM>").count(), 1);
+    assert_eq!(parse_str(&x).unwrap().timer("%TM0").unwrap().preset, Some(5));
+}
+
+#[test]
+fn direcciones_automaticas_y_repetidas() {
+    let x = colocar(&xml(), "Timer", 1, 2, None).unwrap();
+    // %TM0 ya está configurado y dibujado: el siguiente libre es %TM1.
+    let x = colocar(&x, "Timer", 4, 2, None).unwrap();
+    assert!(parse_str(&x).unwrap().timer("%TM1").is_some());
+    assert!(colocar(&x, "Timer", 8, 2, Some("%TM1")).unwrap_err().contains("ya está dibujado"));
+    assert!(colocar(&x, "Timer", 8, 2, Some("%C0")).is_err());
+    assert!(colocar(&x, "Drum", 8, 2, Some("%DR8")).is_err());
+}
+
+#[test]
+fn contador_y_tambor_nuevos() {
+    let x = colocar(&sin_config(), "Counter", 1, 2, None).unwrap();
+    let x = colocar(&x, "Drum", 6, 2, None).unwrap();
+    let p = parse_str(&x).unwrap();
+    assert_eq!(p.counter("%C0").unwrap().preset, Some(1));
+    assert_eq!(p.drum("%DR0").unwrap().steps_number, Some(2));
+    assert!(colocar(&x, "Counter", 3, 2, None).unwrap_err().contains("ocupada"));
+}
+
+#[test]
+fn configurar_preset_base_y_tipo() {
+    let x = colocar(&sin_config(), "Timer", 1, 2, None).unwrap();
+    let x = apply(&x, &Op::BlockCfg {
+        address: "%TM0".into(), preset: Some(30), base: Some("OneHundredMilliSeconds".into()), ttype: Some("TOF".into()),
+    }).unwrap();
+    let t = parse_str(&x).unwrap().timer("%TM0").unwrap().clone();
+    assert_eq!((t.kind.as_str(), t.preset, t.base.as_deref()), ("TOF", Some(30), Some("OneHundredMilliSeconds")));
+    let mal = |preset, base: &str, ty: &str| apply(&x, &Op::BlockCfg {
+        address: "%TM0".into(), preset, base: Some(base.into()), ttype: Some(ty.into()),
+    });
+    assert!(mal(Some(10000), "OneSecond", "TON").is_err());
+    assert!(mal(None, "Cualquiera", "TON").is_err());
+    assert!(mal(None, "OneSecond", "XX").is_err());
+}
+
+#[test]
+fn tambor_salidas_y_pasos() {
+    let x = colocar(&sin_config(), "Drum", 1, 2, None).unwrap();
+    let cfg = |bit, out: Option<&str>, step, on| Op::DrumCfg {
+        address: "%DR0".into(), steps: None, bit: Some(bit),
+        output: out.map(Into::into), step, on,
+    };
+    let x = apply(&x, &cfg(0, Some("%M11"), Some(0), Some(true))).unwrap();
+    let x = apply(&x, &cfg(0, None, Some(1), Some(true))).unwrap();
+    let x = apply(&x, &cfg(3, Some("%Q0.2"), Some(1), Some(true))).unwrap();
+    let d = parse_str(&x).unwrap().drum("%DR0").unwrap().clone();
+    assert_eq!(d.bits.len(), 2);
+    assert_eq!(d.bits[0].output.as_deref(), Some("%M11"));
+    assert_eq!(d.bits[0].steps, vec![StepState::On, StepState::On]);
+    assert_eq!((d.bits[1].index, d.bits[1].steps.clone()), (3, vec![StepState::Off, StepState::On]));
+    // Apagar un paso y cambiar la cantidad de pasos.
+    let x = apply(&x, &cfg(0, None, Some(0), Some(false))).unwrap();
+    assert_eq!(parse_str(&x).unwrap().drum("%DR0").unwrap().bits[0].steps[0], StepState::Off);
+    assert!(apply(&x, &cfg(0, None, Some(5), Some(true))).is_err());
+    let x = apply(&x, &Op::DrumCfg { address: "%DR0".into(), steps: Some(4), bit: None, output: None, step: None, on: None }).unwrap();
+    assert_eq!(parse_str(&x).unwrap().drum("%DR0").unwrap().steps_number, Some(4));
+    assert!(apply(&x, &cfg(0, Some("%I0.0"), None, None)).is_err());
+}
+
+#[test]
+fn temporizador_nuevo_funciona_en_la_simulacion() {
+    // %I0.0 -> [TM0 en las columnas 3-4] -> %Q0.0, con el preset por defecto (1 s).
+    let x = sin_config();
+    // El cable de la columna 4 queda debajo del bloque y se absorbe solo.
+    let x = colocar(&x, "Timer", 0, 3, None).unwrap();
+    assert!(elementos(&x).iter().all(|e| !(e.kind == ElementKind::Line && e.col == 4 && e.row == 0)));
+    let mut sim = Simulator::new(parse_str(&x).unwrap());
+    sim.write("%I0.0", 1).unwrap();
+    sim.run_ms(500);
+    assert!(!sim.bit("%Q0.0"), "todavía no cumplió el preset");
+    sim.run_ms(700);
+    assert!(sim.bit("%Q0.0"), "pasó 1 s: Q enciende la bobina");
 }
