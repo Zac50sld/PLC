@@ -5,10 +5,10 @@
 //! los temporizadores, los contadores y todo lo que este programa no entiende quedan tal cual.
 //!
 //! Limitaciones conocidas:
-//! - Sólo se pueden **crear** elementos simples (contactos, bobinas, comparaciones,
-//!   operaciones y cables). Temporizadores, contadores y tambores necesitan una entrada en la
-//!   configuración del proyecto y todavía no se crean desde acá (sí se pueden mover/borrar los
-//!   que ya existen).
+//! - Temporizadores, contadores y tambores se crean junto con su entrada en la configuración
+//!   (`Timers`, `Counters`, `Drums`); si el archivo ya trae una entrada del mismo tipo se copia
+//!   su formato, si no se arma una mínima que **no se probó** en Machine Expert Basic. Al borrar
+//!   el bloque del ladder su configuración queda en el proyecto.
 //! - Las instrucciones IL guardadas en cada rung **no se regeneran**: pueden quedar
 //!   desactualizadas respecto del dibujo hasta que Machine Expert Basic las recalcule.
 
@@ -33,6 +33,9 @@ pub const PLACEABLE: &[&str] = &[
     "ResetCoil",
     "Comparison",
     "Operation",
+    "Timer",
+    "Counter",
+    "Drum",
 ];
 
 const COLS: usize = 11;
@@ -65,6 +68,22 @@ pub enum Op {
     VLink { pou: usize, rung: usize, row: usize, col: usize },
     AddRung { pou: usize },
     DelRung { pou: usize, rung: usize },
+    /// Preset, base de tiempo y tipo de un temporizador `%TMn` o contador `%Cn`.
+    BlockCfg {
+        address: String,
+        preset: Option<u32>,
+        base: Option<String>,
+        ttype: Option<String>,
+    },
+    /// Tambor `%DRn`: cantidad de pasos, salida de un bit y marca de un paso.
+    DrumCfg {
+        address: String,
+        steps: Option<usize>,
+        bit: Option<usize>,
+        output: Option<String>,
+        step: Option<usize>,
+        on: Option<bool>,
+    },
 }
 
 /// Aplica la operación y devuelve el XML nuevo (ya comprobado: se puede volver a leer).
@@ -91,6 +110,12 @@ pub fn apply(xml: &str, op: &Op) -> Result<String, String> {
         Op::VLink { pou, rung, row, col } => vlink(xml, (*pou, *rung), (*row, *col))?,
         Op::AddRung { pou } => add_rung(xml, *pou)?,
         Op::DelRung { pou, rung } => del_rung(xml, *pou, *rung)?,
+        Op::BlockCfg { address, preset, base, ttype } => {
+            block_cfg(xml, address, *preset, base.as_deref(), ttype.as_deref())?
+        }
+        Op::DrumCfg { address, steps, bit, output, step, on } => {
+            drum_cfg(xml, address, *steps, *bit, output.as_deref(), *step, *on)?
+        }
     };
     parse_str(&out).map_err(|e| format!("el resultado no se puede leer: {e}"))?;
     Ok(out)
@@ -326,6 +351,24 @@ fn place(
     if !PLACEABLE.contains(&kind) {
         return Err(format!("todavía no se puede crear «{kind}» desde acá"));
     }
+    let block_addr: Option<String> = match fb_spec(kind) {
+        Some(spec) => {
+            let doc = Document::parse(xml).map_err(|e| e.to_string())?;
+            let a = match descriptor.map(str::trim).filter(|d| !d.is_empty()) {
+                Some(a) => a.to_uppercase(),
+                None => format!("{}{}", spec.prefix, next_free(&doc, kind, &spec)?),
+            };
+            if fb_index(&spec, &a).is_none() {
+                return Err(format!(
+                    "la dirección de un {kind} es {}0 a {}{} (por ejemplo {}0)",
+                    spec.prefix, spec.prefix, spec.max, spec.prefix
+                ));
+            }
+            Some(a)
+        }
+        None => None,
+    };
+    let descriptor = block_addr.as_deref().or(descriptor);
     let k = ElementKind::from_xml(kind);
     let (w, h) = (k.width(), k.height());
     if expr_tag(kind).is_some() {
@@ -345,6 +388,8 @@ fn place(
     let rn = rung_node(&doc, pou, rung)?;
     let mut keep = Connections::default();
     let mut replace: Option<Range<usize>> = None;
+    // Cables sueltos que quedan debajo de un bloque ancho: se absorben (el bloque los reemplaza).
+    let mut absorb: Vec<Range<usize>> = Vec::new();
     for e in ents(rn) {
         let overlap = e.row < row + h && row < e.row + e.height() && e.col < col + w && col < e.col + e.width();
         if !overlap {
@@ -353,18 +398,44 @@ fn place(
         if e.row == row && e.col == col {
             keep = Connections { up: e.conn.up, down: e.conn.down, ..Connections::default() };
             replace = Some(e.range.clone());
+        } else if e.kind == "Line" && !e.conn.up && !e.conn.down && (w > 1 || h > 1) {
+            absorb.push(e.range.clone());
         } else {
             return Err(format!("la celda ({row}, {col}) está ocupada por otro elemento"));
         }
     }
+    if !absorb.is_empty() {
+        absorb.sort_by(|a, b| b.start.cmp(&a.start));
+        let mut x = xml.to_string();
+        for r in absorb {
+            x = remove_range(&x, r);
+        }
+        return place(&x, (pou, rung), (row, col), kind, descriptor, expression);
+    }
     let mut conn = default_conn(kind);
     conn.up = keep.up;
     conn.down = keep.down;
+    if let Some(a) = &block_addr {
+        let dup = doc.descendants().any(|n| {
+            n.is_element()
+                && n.tag_name().name() == "LadderEntity"
+                && child(n, "ElementType").and_then(|c| c.text()).map(str::trim) == Some(kind)
+                && child(n, "Descriptor").and_then(|c| c.text()).map(|t| t.trim().to_uppercase()).as_deref() == Some(a.as_str())
+                && Some(n.range()) != replace
+        });
+        if dup {
+            return Err(format!("{a} ya está dibujado en el programa: cada bloque se usa una sola vez"));
+        }
+    }
     let tpl = template_for(xml, &doc, kind);
     let ent = make_entity(tpl.as_deref(), kind, (row, col), conn, descriptor, expression);
-    match replace {
-        Some(r) => Ok(splice(xml, r, &ent)),
-        None => insert_entity(xml, rn, &ent),
+    let out = match replace {
+        Some(r) => splice(xml, r, &ent),
+        None => insert_entity(xml, rn, &ent)?,
+    };
+    match &block_addr {
+        Some(a) => ensure_config(&out, kind, a),
+        None => Ok(out),
     }
 }
 
@@ -542,4 +613,326 @@ fn del_rung(xml: &str, pou: usize, rung: usize) -> Result<String, String> {
     let doc = Document::parse(xml).map_err(|e| e.to_string())?;
     let rn = rung_node(&doc, pou, rung)?;
     Ok(remove_range(xml, rn.range()))
+}
+
+// --- bloques de función: configuración ------------------------------------
+
+struct FbSpec {
+    prefix: &'static str,
+    section: &'static str,
+    item: &'static str,
+    max: usize,
+}
+
+fn fb_spec(kind: &str) -> Option<FbSpec> {
+    match kind {
+        "Timer" => Some(FbSpec { prefix: "%TM", section: "Timers", item: "TimerTM", max: 254 }),
+        "Counter" => Some(FbSpec { prefix: "%C", section: "Counters", item: "Counter", max: 254 }),
+        "Drum" => Some(FbSpec { prefix: "%DR", section: "Drums", item: "Drum", max: 7 }),
+        _ => None,
+    }
+}
+
+/// Tipo de bloque según el prefijo de la dirección.
+fn fb_kind_of(addr: &str) -> Option<&'static str> {
+    if addr.starts_with("%TM") {
+        Some("Timer")
+    } else if addr.starts_with("%DR") {
+        Some("Drum")
+    } else if addr.starts_with("%C") {
+        Some("Counter")
+    } else {
+        None
+    }
+}
+
+fn fb_index(spec: &FbSpec, addr: &str) -> Option<usize> {
+    let d = addr.strip_prefix(spec.prefix)?;
+    if d.is_empty() || !d.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    d.parse().ok().filter(|n| *n <= spec.max)
+}
+
+fn config_node<'a, 'i>(doc: &'a Document<'i>, spec: &FbSpec, addr: &str) -> Option<Node<'a, 'i>> {
+    let sc = child(doc.root_element(), "SoftwareConfiguration")?;
+    let sec = child(sc, spec.section)?;
+    named(sec, spec.item)
+        .find(|n| child(*n, "Address").and_then(|a| a.text()).map(str::trim) == Some(addr))
+}
+
+/// Primer número libre (ni dibujado ni configurado) para ese tipo de bloque.
+fn next_free(doc: &Document, kind: &str, spec: &FbSpec) -> Result<usize, String> {
+    let mut used = std::collections::HashSet::new();
+    for n in doc.descendants().filter(|n| n.is_element()) {
+        let name = n.tag_name().name();
+        let addr = if name == "LadderEntity"
+            && child(n, "ElementType").and_then(|c| c.text()).map(str::trim) == Some(kind)
+        {
+            child(n, "Descriptor").and_then(|c| c.text())
+        } else if name == spec.item {
+            child(n, "Address").and_then(|c| c.text())
+        } else {
+            None
+        };
+        if let Some(i) = addr.and_then(|a| fb_index(spec, a.trim())) {
+            used.insert(i);
+        }
+    }
+    (0..=spec.max)
+        .find(|i| !used.contains(i))
+        .ok_or_else(|| format!("no quedan direcciones {}n libres", spec.prefix))
+}
+
+/// Reemplaza el texto de `<tag>` (lo agrega antes de `</close>` si falta).
+fn set_text(t: &str, tag: &str, v: Option<&str>, close: &str) -> String {
+    let rep = match v {
+        Some(x) => format!("<{tag}>{}</{tag}>", esc(x)),
+        None => format!("<{tag} />"),
+    };
+    match find_tag(t, tag) {
+        Some((s, e)) => splice(t, s..e, &rep),
+        None if v.is_some() => match t.rfind(&format!("</{close}>")) {
+            Some(p) => splice(t, p..p, &rep),
+            None => t.to_string(),
+        },
+        None => t.to_string(),
+    }
+}
+
+/// Vacía todas las apariciones de `<tag>...</tag>`.
+fn clear_all(t: &str, tag: &str) -> String {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut out = String::new();
+    let mut rest = t;
+    while let Some(s) = rest.find(&open) {
+        match rest[s..].find(&close) {
+            Some(e) => {
+                out.push_str(&rest[..s]);
+                out.push_str(&format!("<{tag} />"));
+                rest = &rest[s + e + close.len()..];
+            }
+            None => break,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn minimal_cfg(kind: &str) -> String {
+    match kind {
+        "Timer" => "<TimerTM><Address /><Index /><Symbol /><Comment /><Type>TON</Type><Preset>1</Preset><Base>OneSecond</Base></TimerTM>",
+        "Counter" => "<Counter><Address /><Index /><Symbol /><Comment /><Preset>1</Preset></Counter>",
+        _ => "<Drum><Address /><Index /><Symbol /><Comment /><StepsNumber>2</StepsNumber><Bits /></Drum>",
+    }
+    .to_string()
+}
+
+/// Si el bloque no tiene entrada en la configuración, la crea con valores por defecto.
+fn ensure_config(xml: &str, kind: &str, addr: &str) -> Result<String, String> {
+    let spec = fb_spec(kind).ok_or("tipo de bloque desconocido")?;
+    let idx = fb_index(&spec, addr).ok_or("dirección de bloque inválida")?;
+    let doc = Document::parse(xml).map_err(|e| e.to_string())?;
+    if config_node(&doc, &spec, addr).is_some() {
+        return Ok(xml.to_string());
+    }
+    let sc = child(doc.root_element(), "SoftwareConfiguration").ok_or("falta SoftwareConfiguration")?;
+    let sec = child(sc, spec.section);
+    let tpl = sec.and_then(|s| named(s, spec.item).next()).map(|n| xml[n.range()].to_string());
+    let mut e = tpl.unwrap_or_else(|| minimal_cfg(kind));
+    e = set_text(&e, "Address", Some(addr), spec.item);
+    e = set_text(&e, "Index", Some(&idx.to_string()), spec.item);
+    e = set_text(&e, "Symbol", None, spec.item);
+    e = set_text(&e, "Comment", None, spec.item);
+    match kind {
+        "Timer" => {
+            e = set_text(&e, "Type", Some("TON"), spec.item);
+            e = set_text(&e, "Preset", Some("1"), spec.item);
+            if find_tag(&e, "Base").is_none() {
+                e = set_text(&e, "Base", Some("OneSecond"), spec.item);
+            }
+        }
+        "Counter" => e = set_text(&e, "Preset", Some("1"), spec.item),
+        _ => {
+            e = clear_all(&e, "Outputs");
+            e = e.replace("<Used>true</Used>", "<Used>false</Used>");
+            e = set_text(&e, "StepsNumber", Some("2"), spec.item);
+        }
+    }
+    let s = spec.section;
+    Ok(match sec {
+        Some(sn) => {
+            let r = sn.range();
+            if xml[r.clone()].ends_with("/>") {
+                splice(xml, r, &format!("<{s}>{e}</{s}>"))
+            } else {
+                let close = r.end - format!("</{s}>").len();
+                splice(xml, close..close, &e)
+            }
+        }
+        None => {
+            let close = sc.range().end - "</SoftwareConfiguration>".len();
+            splice(xml, close..close, &format!("<{s}>{e}</{s}>"))
+        }
+    })
+}
+
+/// Bases de tiempo (los nombres de 10 ms, 1 ms y 1 min están deducidos por analogía).
+pub const TIMER_BASES: &[&str] = &[
+    "OneMilliSecond",
+    "TenMilliSeconds",
+    "OneHundredMilliSeconds",
+    "OneSecond",
+    "OneMinute",
+];
+
+fn block_cfg(
+    xml: &str,
+    address: &str,
+    preset: Option<u32>,
+    base: Option<&str>,
+    ttype: Option<&str>,
+) -> Result<String, String> {
+    let addr = address.trim().to_uppercase();
+    let kind = fb_kind_of(&addr).filter(|k| *k != "Drum").ok_or("la dirección debe ser %TMn o %Cn")?;
+    let spec = fb_spec(kind).unwrap();
+    let doc = Document::parse(xml).map_err(|e| e.to_string())?;
+    let n = config_node(&doc, &spec, &addr).ok_or(format!("{addr} no tiene configuración en el proyecto"))?;
+    let r = n.range();
+    let mut t = xml[r.clone()].to_string();
+    if let Some(p) = preset {
+        let max = if kind == "Timer" { 9999 } else { 65535 };
+        if p > max {
+            return Err(format!("el preset máximo es {max}"));
+        }
+        t = set_text(&t, "Preset", Some(&p.to_string()), spec.item);
+    }
+    if kind == "Timer" {
+        if let Some(b) = base {
+            if !TIMER_BASES.contains(&b) {
+                return Err(format!("base de tiempo desconocida: {b}"));
+            }
+            t = set_text(&t, "Base", Some(b), spec.item);
+        }
+        if let Some(ty) = ttype {
+            if !["TON", "TOF", "TP"].contains(&ty) {
+                return Err("el tipo debe ser TON, TOF o TP".into());
+            }
+            t = set_text(&t, "Type", Some(ty), spec.item);
+        }
+    }
+    Ok(splice(xml, r, &t))
+}
+
+fn drum_cfg(
+    xml: &str,
+    address: &str,
+    steps: Option<usize>,
+    bit: Option<usize>,
+    output: Option<&str>,
+    step: Option<usize>,
+    on: Option<bool>,
+) -> Result<String, String> {
+    let addr = address.trim().to_uppercase();
+    let spec = fb_spec("Drum").unwrap();
+    if fb_index(&spec, &addr).is_none() {
+        return Err("la dirección debe ser %DRn".into());
+    }
+    let doc = Document::parse(xml).map_err(|e| e.to_string())?;
+    let n = config_node(&doc, &spec, &addr).ok_or(format!("{addr} no tiene configuración en el proyecto"))?;
+    let r = n.range();
+    let mut t = xml[r.clone()].to_string();
+    if let Some(s) = steps {
+        if !(1..=16).contains(&s) {
+            return Err("un tambor tiene de 1 a 16 pasos".into());
+        }
+        t = set_text(&t, "StepsNumber", Some(&s.to_string()), "Drum");
+    }
+    if let Some(b) = bit {
+        if b > 15 {
+            return Err("un tambor tiene salidas 0 a 15".into());
+        }
+        if let Some(o) = output {
+            if !o.is_empty() && !(o.starts_with("%Q") || o.starts_with("%M")) {
+                return Err("la salida del tambor debe ser un bit %Q o %M".into());
+            }
+        }
+        let toggle = match (step, on) {
+            (Some(s), Some(v)) => Some((s, v)),
+            _ => None,
+        };
+        let nsteps = {
+            let d = Document::parse(&t).map_err(|e| e.to_string())?;
+            child(d.root_element(), "StepsNumber")
+                .and_then(|c| c.text())
+                .and_then(|x| x.trim().parse::<usize>().ok())
+                .unwrap_or(16)
+        };
+        if let Some((s, _)) = toggle {
+            if s >= nsteps {
+                return Err(format!("el tambor tiene {nsteps} pasos (0 a {})", nsteps - 1));
+            }
+        }
+        if output.is_some() || toggle.is_some() {
+            t = edit_bit(&t, b, output, toggle, nsteps)?;
+        }
+    }
+    Ok(splice(xml, r, &t))
+}
+
+fn edit_bit(
+    t: &str,
+    b: usize,
+    output: Option<&str>,
+    toggle: Option<(usize, bool)>,
+    nsteps: usize,
+) -> Result<String, String> {
+    let doc = Document::parse(t).map_err(|e| e.to_string())?;
+    let bits = child(doc.root_element(), "Bits");
+    let found = bits.and_then(|bn| {
+        named(bn, "BitForDrum").find(|x| {
+            child(*x, "Index").and_then(|i| i.text()).and_then(|s| s.trim().parse::<usize>().ok()) == Some(b)
+        })
+    });
+    let mut bt = match found {
+        Some(f) => t[f.range()].to_string(),
+        None => format!("<BitForDrum><Index>{b}</Index><Steps /><Outputs /></BitForDrum>"),
+    };
+    if let Some((si, on)) = toggle {
+        let bdoc = Document::parse(&bt).map_err(|e| e.to_string())?;
+        let mut v: Vec<String> = child(bdoc.root_element(), "Steps")
+            .map(|s| named(s, "Step").map(|x| bt[x.range()].to_string()).collect())
+            .unwrap_or_default();
+        while v.len() < nsteps.max(si + 1) {
+            v.push("<Step />".into());
+        }
+        let mut st = v[si].clone();
+        if st.ends_with("/>") {
+            st = "<Step></Step>".into();
+        }
+        v[si] = set_text(&st, "Used", Some(if on { "true" } else { "false" }), "Step");
+        let joined = v.concat();
+        drop(bdoc);
+        bt = set_raw(&bt, "Steps", &joined);
+    }
+    if let Some(o) = output {
+        bt = set_text(&bt, "Outputs", Some(o).filter(|x| !x.is_empty()), "BitForDrum");
+    }
+    Ok(match (found, bits) {
+        (Some(f), _) => splice(t, f.range(), &bt),
+        (None, Some(bn)) => {
+            let r = bn.range();
+            if t[r.clone()].ends_with("/>") {
+                splice(t, r, &format!("<Bits>{bt}</Bits>"))
+            } else {
+                let close = r.end - "</Bits>".len();
+                splice(t, close..close, &bt)
+            }
+        }
+        (None, None) => {
+            let p = t.rfind("</Drum>").ok_or("tambor mal formado")?;
+            splice(t, p..p, &format!("<Bits>{bt}</Bits>"))
+        }
+    })
 }
