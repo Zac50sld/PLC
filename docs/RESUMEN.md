@@ -14,7 +14,7 @@ Un conjunto de programas en **Rust** que trabajan con archivos `.smbp` de **Mach
 
 Todos comparten la misma librería (`smbp`), así que lo que se ve, lo que se revisa y lo que se simula sale del mismo modelo del programa.
 
-**Lo que NO hace:** no se conecta a un controlador real, y la edición todavía no cubre temporizadores, contadores ni tambores nuevos (ver sección 7).
+**Lo que NO hace:** no se conecta a un controlador real, y la edición todavía no mueve elementos ni se abrió el resultado en Machine Expert Basic (ver sección 7).
 
 ## 2. Cronología
 
@@ -28,7 +28,7 @@ Todos comparten la misma librería (`smbp`), así que lo que se ve, lo que se re
 
 El trabajo se repartió en dos tandas:
 
-- **Primera tanda** (PR #1, "Simulador"): memoria y operandos (`memory.rs`), parser y evaluador de expresiones de `Comparison`/`Operation` (`expr.rs`) y la lógica de temporizadores TON/TOF/TP, contadores y tambor (`blocks.rs`). Esa tanda se cortó antes de subir el motor, y `main` quedó sin compilar porque `lib.rs` declaraba módulos que no existían.
+- **Primera tanda** (PR #1, \"Simulador\"): memoria y operandos (`memory.rs`), parser y evaluador de expresiones de `Comparison`/`Operation` (`expr.rs`) y la lógica de temporizadores TON/TOF/TP, contadores y tambor (`blocks.rs`). Esa tanda se cortó antes de subir el motor, y `main` quedó sin compilar porque `lib.rs` declaraba módulos que no existían.
 - **Segunda tanda**: se completaron `sim.rs` (el motor de scan), `script.rs` (guiones de prueba) y `sim_main.rs` (el programa `smbp-sim`), con tests de comportamiento y un ejemplo (`examples/bomba1.txt`). Con eso `main` volvió a compilar.
 
 Se probó contra el proyecto real: el rung «Bomba 1» (temporizador `%TM0` de 3 s) se comporta como esperado y los 31 rungs corren sin operandos ni expresiones desconocidas.
@@ -87,6 +87,18 @@ Una nueva sesión retomó el trabajo donde lo dejó la fase 7. Qué se hizo:
 - Test nuevo `html_avisa_que_es_estatico` en `tests/lectura.rs`. En total `cargo test` pasa **62 tests** desde un clon limpio (a mano, no se miró GitHub Actions).
 - **Un tropiezo de la sesión (repetido):** el cambio se subió en dos commits y por unos minutos `main` tuvo un test que fallaba (`html_avisa_que_es_estatico` sin el cambio de `html.rs`). Se corrigió con el commit siguiente. Antes de subir conviene listar los archivos con `git status` y subir todos juntos.
 
+### Fase 9 — Crear temporizadores, contadores y tambores (6 de diciembre)
+
+A pedido del usuario. Qué se hizo:
+
+- **Colocar `Timer` (2×2), `Counter` (2×4) y `Drum` (2×2)** desde la lista de bloques del modo edición. Si la dirección queda vacía se asigna la siguiente libre (`%TM0…%TM254`, `%C0…%C254`, `%DR0…%DR7`); una dirección ya dibujada en el programa se rechaza. Los cables horizontales que quedan debajo del bloque se absorben solos (los demás elementos siguen dando «celda ocupada»).
+- **Alta en la configuración**: al colocar el bloque se crea su entrada en `Timers` / `Counters` / `Drums` si no existía (TON, preset 1, base 1 s; contador preset 1; tambor de 2 pasos sin salidas). Si el archivo ya trae una entrada del mismo tipo se copia su formato (en el tambor se vacían salidas y pasos marcados).
+- **Editar la configuración** (panel «Elemento seleccionado»): temporizador con preset (0–9999), tipo TON/TOF/TP y base; contador con preset (0–65535); tambor con cantidad de pasos (1–16), salida de cada bit (`%Q` o `%M`) y casillas por paso. Operaciones nuevas `Op::BlockCfg` y `Op::DrumCfg`, expuestas como `op=blockcfg` y `op=drumcfg` en `/api/edit`; `/api/info` trae `fb` con la configuración.
+- Tests nuevos en `tests/edicion.rs` (7): alta con configuración, sin duplicar, direcciones automáticas y repetidas, contador y tambor, preset/base/tipo con validaciones, salidas y pasos del tambor, y un temporizador recién creado que enciende una bobina en el simulador a 1 s. `cargo test` pasa **69 tests** desde el árbol de trabajo (no se miró GitHub Actions).
+- Los cambios se subieron por la rama `fase9-bloques` (4 commits) y se fusionaron a `main` una vez comprobado que compila y pasa los tests, para que `main` no quedara roto a mitad de camino.
+- Se probó la API con un servidor real (`smbp-web`) y `live.js` pasa `node --check`, pero **la interfaz nueva no se probó en un navegador**.
+- **Sin verificar:** que Machine Expert Basic abra un proyecto con estos bloques. Las entradas nuevas usan un formato mínimo cuando el archivo no tiene una del mismo tipo, y los nombres de base de tiempo de 1 ms, 10 ms y 1 min (`OneMilliSecond`, `TenMilliSeconds`, `OneMinute`) están deducidos por analogía con `OneSecond` y `OneHundredMilliSeconds`. Las instrucciones IL del rung siguen sin recalcularse.
+
 ## 3. Cómo se interpreta el archivo `.smbp`
 
 El `.smbp` que se leyó es un XML (`ProjectDescriptor`). Cada rung es una grilla de filas × 11 columnas (la 0 junto al riel izquierdo, la 10 para las salidas):
@@ -126,18 +138,18 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 
 | Qué pasó | Causa | Solución |
 |---|---|---|
-| El validador marcaba conexiones sin cerrar en contadores y tambor. | Se supónía que `Left`/`Right` de un bloque se referían al pin de la primera fila. En realidad significan «algún pin de entrada/salida está conectado» (el tambor se alimenta por `U`, fila 1). | El validador y el dibujo ahora revisan cada pin por su fila. |
+| El validador marcaba conexiones sin cerrar en contadores y tambor. | Se sugería que `Left`/`Right` de un bloque se referían al pin de la primera fila. En realidad significan «algún pin de entrada/salida está conectado» (el tambor se alimenta por `U`, fila 1). | El validador y el dibujo ahora revisan cada pin por su fila. |
 | Dos rungs `MULTIFB` mostraban «Conexiones sin cerrar» (`%TM4` y `%TM6`). | En esos rungs el temporizador viene con `Left` y sin `Right`, aunque su salida `Q` está cableada. El validador exigía el `Right`. | Un bloque alimenta por sus pines de salida aunque no traiga `Right`. Hay tests de regresión. Los avisos ahora dicen fila y columna. |
 | El primer guion de prueba del simulador no activaba `%TM0`. | No era un error del simulador: otro rung escribe `%M22` en cada scan y pisaba la entrada forzada. | Se usó `%M5`, que sólo cambia por sus propias condiciones. |
 | Un HTML viejo seguía mostrando un aviso ya corregido. | El `.html` es un archivo estático: no cambia al actualizar el programa. | Hay que volver a generarlo con `smbp-view` después de actualizar. |
-| El usuario generó el HTML y no podía simular ni veía un botón para hacerlo. | Usó `smbp-view`, que sólo dibuja. La simulación es de `smbp-web`. | Se le indicó ejecutar `cargo run --release --bin smbp-web -- "ruta\proyecto.smbp"` en la carpeta del repo (con `--puerto N` si el 8080 está ocupado). `smbp-view` ya avisa que no simula (fase 8). |
+| El usuario generó el HTML y no podía simular ni veía un botón para hacerlo. | Usó `smbp-view`, que sólo dibuja. La simulación es de `smbp-web`. | Se le indicó ejecutar `cargo run --release --bin smbp-web -- \"ruta\\proyecto.smbp\"` en la carpeta del repo (con `--puerto N` si el 8080 está ocupado). `smbp-view` ya avisa que no simula (fase 8). |
 | El deslizador analógico llegaba a 10000 aunque el módulo estaba configurado de 0 a 1000. | El rango estaba fijo en el código. | Se lee el mínimo y máximo del `.smbp` (ver fase 6). |
-| Al editar, «poner un contacto sobre un cable» daba error de celda ocupada. | El test asumía que no se podía; pero reemplazar el elemento de la misma celda es el flujo normal. | Se reemplaza el elemento ancla de la celda y se conservan sus conectores verticales; sólo se rechaza pisar un elemento vecino. |
+| Al editar, «poner un contacto sobre un cable» rompía con celda ocupada. | El test asumía que no se podía; pero reemplazar el elemento de la misma celda es el flujo normal. | Se reemplaza el elemento ancla de la celda y se conservan sus conectores verticales; sólo se rechaza pisar un elemento vecino. |
 
 ## 6. Qué está verificado
 
 - **46 tests automáticos** pasaron (`cargo test`) hasta la fase 4: lector, validación de grilla, dibujo, memoria, expresiones, bloques, simulación (enclavamiento, TON, contador, comparación/operación, flanco), guion, API web, enlaces y un servidor real por socket. GitHub Actions los corre en cada cambio.
-- Los **3 tests de la fase 5** (`tests/elementos_extra.rs`) se compilaron y pasaron en la fase 6. Con las pruebas analógicas, las de edición y el test de la fase 8, `cargo test` suma **62 tests** en verde desde un clon limpio de `main` (a mano, no en GitHub Actions: conviene mirar también el resultado del CI).
+- Los **3 tests de la fase 5** (`tests/elementos_extra.rs`) se compilaron y pasaron en la fase 6. Con las pruebas analógicas, las de edición y los tests de las fases 8 y 9, `cargo test` suma **69 tests** en verde desde un clon limpio de `main` (a mano, no en GitHub Actions: conviene mirar también el resultado del CI).
 - Contra **dos proyectos reales** (37 rungs en total) todas las conexiones cierran y el dibujo coincide con la lista de instrucciones de cada rung. Otro proyecto del usuario (control de bombas de agua, 7 POU y 30 rungs) y uno de un amigo también se abrieron correctamente en su computadora.
 - La página en vivo se probó en un navegador real: pulsar mientras se mantiene, fijo, enlaces y coloreado de cables, sin errores de consola. El usuario confirmó que anda con su proyecto de bombeo con variador (14 entradas y 10 salidas digitales) y con el rango de las analógicas.
 - La **edición** se probó con tests y en un navegador real sobre un proyecto mínimo armado a mano.
@@ -146,7 +158,7 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 
 - **No se comparó contra el simulador oficial ni contra un controlador real.** Todo se verificó con los archivos de ejemplo y con tests propios; conviene contrastar proyectos importantes con Machine Expert Basic.
 - **Lo editado no se abrió todavía en Machine Expert Basic.** No se sabe si lo acepta sin quejas. Dos riesgos concretos: (1) las **instrucciones IL** de cada rung no se recalculan, así que un rung editado puede quedar con IL que no corresponde al dibujo; (2) los elementos nuevos copian el formato de otro del mismo tipo, pero si no hay ninguno se arma un formato mínimo (campos `ElementType`, `Descriptor`, `Comment`, `Symbol`, `Row`, `Column`, `ChosenConnection`) que podría faltarle datos que la herramienta oficial espera. También es una suposición que el elemento auxiliar `VerticalLine` sin `Left` sea válido. Por eso conviene **guardar una copia, no sobre el original**, y abrirla en Machine Expert Basic para comprobarla.
-- No se pueden **crear** temporizadores, contadores ni tambores: necesitan una entrada en las secciones `Timers`, `Counters` o `Drums` y sus pines. Sí se pueden borrar los existentes (la configuración queda en el proyecto).
+- Temporizadores, contadores y tambores se crean (fase 9) pero, una vez dibujados, **no se pueden mover ni cambiar de dirección**; al borrar el bloque su configuración queda en el proyecto.
 - No se mueven elementos (se borra y se vuelve a colocar), no hay copiar y pegar ni edición de comentarios y símbolos, y no se editan la configuración de hardware ni las E/S.
 - La edición sólo está disponible si el `.smbp` es UTF-8 (con o sin BOM); un UTF-16 se puede simular pero no editar.
 - Tipos de elemento nunca vistos en archivos reales: `FallingEdge` y `NegatedCoil` están previstos por analogía (y tienen tests con fixtures mínimos que pasan, pero no se vieron en un archivo real). Otros bloques de la M221 (PID, registros de desplazamiento, etc.) y las subrutinas se muestran como «tipo desconocido» y el simulador avisa que no los soporta.
@@ -157,10 +169,10 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 
 ## 8. Próximos pasos sugeridos (ordenados)
 
-Pensados para una sesión que **sí pueda compilar** (`cargo build && cargo test`) antes de subir nada. Si varios archivos dependen entre sí, subirlos **en un solo commit**.
+Pensados para una sesión que **sí pueda compilar** (`cargo build && cargo test`) antes de subir nada. Si varios archivos dependen entre sí, subirlos **en un solo commit** (o por una rama y fusionar al final).
 
 1. **Abrir en Machine Expert Basic una copia editada** (por ejemplo, el proyecto de bombeo con un contacto agregado) y anotar si la acepta y qué dice. Según el resultado: regenerar las instrucciones IL del rung editado, o ajustar el formato de los elementos nuevos.
-2. **Crear temporizadores, contadores y tambores** desde la edición (alta en `Timers`/`Counters`/`Drums` + el bloque en el rung).
+2. ~~Crear temporizadores, contadores y tambores~~ (hecho en la fase 9; falta probar la interfaz en un navegador y abrir el resultado en Machine Expert Basic).
 3. **Mover elementos** y copiar/pegar; editar símbolos y comentarios.
 4. ~~Que `smbp-view` avise que no simula ni edita~~ (hecho en la fase 8).
 5. Mirar el resultado de GitHub Actions del último commit.
