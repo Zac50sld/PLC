@@ -28,7 +28,7 @@ Todos comparten la misma librería (`smbp`), así que lo que se ve, lo que se re
 
 El trabajo se repartió en dos tandas:
 
-- **Primera tanda** (PR #1, \"Simulador\"): memoria y operandos (`memory.rs`), parser y evaluador de expresiones de `Comparison`/`Operation` (`expr.rs`) y la lógica de temporizadores TON/TOF/TP, contadores y tambor (`blocks.rs`). Esa tanda se cortó antes de subir el motor, y `main` quedó sin compilar porque `lib.rs` declaraba módulos que no existían.
+- **Primera tanda** (PR #1, "Simulador"): memoria y operandos (`memory.rs`), parser y evaluador de expresiones de `Comparison`/`Operation` (`expr.rs`) y la lógica de temporizadores TON/TOF/TP, contadores y tambor (`blocks.rs`). Esa tanda se cortó antes de subir el motor, y `main` quedó sin compilar porque `lib.rs` declaraba módulos que no existían.
 - **Segunda tanda**: se completaron `sim.rs` (el motor de scan), `script.rs` (guiones de prueba) y `sim_main.rs` (el programa `smbp-sim`), con tests de comportamiento y un ejemplo (`examples/bomba1.txt`). Con eso `main` volvió a compilar.
 
 Se probó contra el proyecto real: el rung «Bomba 1» (temporizador `%TM0` de 3 s) se comporta como esperado y los 31 rungs corren sin operandos ni expresiones desconocidas.
@@ -142,9 +142,9 @@ Esta interpretación se dedujo de los archivos, no de documentación oficial: se
 | Dos rungs `MULTIFB` mostraban «Conexiones sin cerrar» (`%TM4` y `%TM6`). | En esos rungs el temporizador viene con `Left` y sin `Right`, aunque su salida `Q` está cableada. El validador exigía el `Right`. | Un bloque alimenta por sus pines de salida aunque no traiga `Right`. Hay tests de regresión. Los avisos ahora dicen fila y columna. |
 | El primer guion de prueba del simulador no activaba `%TM0`. | No era un error del simulador: otro rung escribe `%M22` en cada scan y pisaba la entrada forzada. | Se usó `%M5`, que sólo cambia por sus propias condiciones. |
 | Un HTML viejo seguía mostrando un aviso ya corregido. | El `.html` es un archivo estático: no cambia al actualizar el programa. | Hay que volver a generarlo con `smbp-view` después de actualizar. |
-| El usuario generó el HTML y no podía simular ni veía un botón para hacerlo. | Usó `smbp-view`, que sólo dibuja. La simulación es de `smbp-web`. | Se le indicó ejecutar `cargo run --release --bin smbp-web -- \"ruta\\proyecto.smbp\"` en la carpeta del repo (con `--puerto N` si el 8080 está ocupado). `smbp-view` ya avisa que no simula (fase 8). |
+| El usuario generó el HTML y no podía simular ni veía un botón para hacerlo. | Usó `smbp-view`, que sólo dibuja. La simulación es de `smbp-web`. | Se le indicó ejecutar `cargo run --release --bin smbp-web -- "ruta\proyecto.smbp"` en la carpeta del repo (con `--puerto N` si el 8080 está ocupado). `smbp-view` ya avisa que no simula (fase 8). |
 | El deslizador analógico llegaba a 10000 aunque el módulo estaba configurado de 0 a 1000. | El rango estaba fijo en el código. | Se lee el mínimo y máximo del `.smbp` (ver fase 6). |
-| Al editar, «poner un contacto sobre un cable» rompía con celda ocupada. | El test asumía que no se podía; pero reemplazar el elemento de la misma celda es el flujo normal. | Se reemplaza el elemento ancla de la celda y se conservan sus conectores verticales; sólo se rechaza pisar un elemento vecino. |
+| Al editar, «poner un contacto sobre un cable» daba error de celda ocupada. | El test asumía que no se podía; pero reemplazar el elemento de la misma celda es el flujo normal. | Se reemplaza el elemento ancla de la celda y se conservan sus conectores verticales; sólo se rechaza pisar un elemento vecino. |
 
 ## 6. Qué está verificado
 
