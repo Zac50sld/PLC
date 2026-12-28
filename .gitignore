@@ -4,3 +4,5 @@
 *.html
 !examples/*.html
 !wasm/index.html
+
+smbp-ui.json

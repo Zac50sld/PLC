@@ -26,8 +26,11 @@ use crate::html::render_project_html;
 use crate::model::*;
 use crate::sim::Simulator;
 
+const MAX_CONFIG: usize = 512 * 1024;
 const CSS: &str = include_str!("web/live.css");
 const JS: &str = include_str!("web/live.js");
+const THEME: &str = include_str!("web/theme.css");
+const CUSTOM: &str = include_str!("web/custom.js");
 
 /// Una entrada o salida digital del controlador.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,6 +318,24 @@ impl Live {
         self.edit = Some(EditState { xml, path, bom, dirty: false, history: Vec::new(), redo: Vec::new(), rev: 0 });
     }
 
+    /// Archivo de personalización, junto al `.smbp`.
+    fn config_path(&self) -> Option<PathBuf> {
+        self.edit.as_ref().map(|e| e.path.with_file_name("smbp-ui.json"))
+    }
+
+    pub fn save_config(&self, body: &[u8]) -> Response {
+        let Some(path) = self.config_path() else {
+            return Response::err(400, "no se puede guardar la configuración de este archivo");
+        };
+        if !body.starts_with(b"{") || body.len() > MAX_CONFIG {
+            return Response::err(400, "configuración inválida o demasiado grande");
+        }
+        match write_atomic(&path, body) {
+            Ok(()) => Response::ok(),
+            Err(e) => Response::err(500, &format!("no se pudo guardar: {e}")),
+        }
+    }
+
     /// Vuelve a leer el proyecto desde `xml` conservando lo que no depende del programa
     /// (entradas forzadas, enlaces, velocidad, estado de edición).
     fn reload(&mut self, xml: &str) -> Result<(), String> {
@@ -512,6 +533,11 @@ impl Live {
                 body: self.page.clone(),
             },
             "/favicon.ico" => Response { status: 204, ctype: "text/plain", body: String::new() },
+            "/api/config" => Response::json(
+                self.config_path()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .unwrap_or_else(|| "{}".into()),
+            ),
             "/api/info" => Response::json(self.info_json()),
             "/api/state" => Response::json(self.state_json()),
             "/api/set" => {
@@ -912,10 +938,10 @@ fn build_op(q: &HashMap<String, String>) -> Result<edit::Op, String> {
 }
 
 fn inject(page: String) -> String {
-    let page = page.replacen("</style>", &format!("{CSS}</style>"), 1);
+    let page = page.replacen("</style>", &format!("{CSS}{THEME}</style>"), 1);
     page.replacen(
         "</main></body></html>",
-        &format!("</main><aside id=\"live\"></aside><script>{JS}</script></body></html>"),
+        &format!("</main><aside id=\"live\"></aside><script>{JS}</script><script>{CUSTOM}</script></body></html>"),
         1,
     )
 }
@@ -1072,7 +1098,34 @@ fn handle_conn(mut stream: TcpStream, live: Arc<Mutex<Live>>) {
         Response::err(403, "origen no permitido")
     } else {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        live.lock().unwrap_or_else(|e| e.into_inner()).handle(path, query)
+        let read_only = matches!(path, "/" | "/index.html" | "/favicon.ico" | "/api/info" | "/api/state" | "/api/config");
+        if method == "GET" && !read_only {
+            Response::err(405, "esta acción requiere POST")
+        } else if method == "POST" && path == "/api/config" {
+            // El cuerpo puede llegar en varios paquetes: leer hasta completar Content-Length.
+            let start = buf.windows(4).position(|w| w == b"\r\n\r\n").map_or(buf.len(), |i| i + 4);
+            let len = text
+                .lines()
+                .filter_map(|l| l.split_once(':'))
+                .find(|(n, _)| n.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                .unwrap_or(0)
+                .min(MAX_CONFIG + 1);
+            let mut body = buf[start..].to_vec();
+            while body.len() < len {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => body.extend_from_slice(&chunk[..n]),
+                }
+            }
+            if body.len() != len {
+                Response::err(400, "pedido incompleto")
+            } else {
+                live.lock().unwrap_or_else(|e| e.into_inner()).save_config(&body)
+            }
+        } else {
+            live.lock().unwrap_or_else(|e| e.into_inner()).handle(path, query)
+        }
     };
     let reason = match resp.status {
         200 => "OK",
