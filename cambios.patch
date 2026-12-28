@@ -1,0 +1,355 @@
+diff --git a/src/edit.rs b/src/edit.rs
+index d9b6b42..40e1a79 100644
+--- a/src/edit.rs
++++ b/src/edit.rs
+@@ -19,6 +19,8 @@ use crate::parser::parse_str;
+ 
+ /// Tipos que se pueden crear.
+ pub const PLACEABLE: &[&str] = &[
++    "Timer",
++    "Counter",
+     "Line",
+     "VerticalLine",
+     "NormalContact",
+@@ -77,6 +79,8 @@ pub enum Op {
+     Wire { pou: usize, rung: usize, segs: Vec<WireSeg> },
+     AddRung { pou: usize },
+     DelRung { pou: usize, rung: usize },
++    /// Preset (y, en temporizadores, base y tipo) de `%TMn` o `%Cn`.
++    ConfigureBlock { address: String, preset: u32, base: String, kind: String },
+     ConfigureDrum { address: String, steps: usize, outputs: Vec<String>, masks: Vec<u8> },
+ }
+ 
+@@ -100,6 +104,10 @@ fn validate_descriptor(kind: &str, raw: &str) -> Result<String, String> {
+     if norm.is_empty() {
+         return Ok(norm);
+     }
++    if let Some((prefix, ..)) = block_section(kind) {
++        block_index(prefix, &norm)?;
++        return Ok(norm);
++    }
+     if crate::memory::parse_operand(&norm).is_none() {
+         return Err(format!(
+             "dirección inválida: «{norm}» (por ejemplo %I0.0, %Q0.0 o %M0)"
+@@ -138,6 +146,7 @@ pub fn apply(xml: &str, op: &Op) -> Result<String, String> {
+         Op::Wire { pou, rung, segs } => wire(xml, (*pou, *rung), segs)?,
+         Op::AddRung { pou } => add_rung(xml, *pou)?,
+         Op::DelRung { pou, rung } => del_rung(xml, *pou, *rung)?,
++        Op::ConfigureBlock { address, preset, base, kind } => configure_block(xml, address, *preset, base, kind)?,
+         Op::ConfigureDrum { address, steps, outputs, masks } => {
+             configure_drum(xml, address, *steps, outputs, masks)?
+         }
+@@ -264,7 +273,8 @@ fn set_tag(t: &str, tag: &str, v: Option<&str>) -> String {
+     };
+     match find_tag(t, tag) {
+         Some((s, e)) => splice(t, s..e, &rep),
+-        None if v.is_some() => match t.rfind("</LadderEntity>") {
++        // Antes del cierre del elemento (LadderEntity, TimerTM o Counter).
++        None if v.is_some() => match t.rfind("</") {
+             Some(p) => splice(t, p..p, &rep),
+             None => t.to_string(),
+         },
+@@ -426,6 +436,82 @@ fn ensure_drum(xml: &str, address: &str) -> Result<String, String> {
+     }
+ }
+ 
++/// (prefijo de dirección, sección del XML, etiqueta de cada entrada) de un bloque.
++fn block_section(kind: &str) -> Option<(&'static str, &'static str, &'static str)> {
++    match kind {
++        "Timer" => Some(("%TM", "Timers", "TimerTM")),
++        "Counter" => Some(("%C", "Counters", "Counter")),
++        _ => None,
++    }
++}
++
++fn block_index(prefix: &str, address: &str) -> Result<u32, String> {
++    address
++        .strip_prefix(prefix)
++        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
++        .and_then(|n| n.parse::<u32>().ok())
++        .filter(|n| *n <= 254)
++        .ok_or_else(|| format!("dirección inválida: «{address}» (usá {prefix}0 a {prefix}254)"))
++}
++
++fn block_of(address: &str) -> (&'static str, &'static str, &'static str) {
++    let kind = if address.starts_with("%TM") { "Timer" } else { "Counter" };
++    block_section(kind).expect("tipo de bloque conocido")
++}
++
++fn find_block<'a, 'i>(doc: &'a Document<'i>, tag: &str, address: &str) -> Option<Node<'a, 'i>> {
++    doc.descendants().find(|n| {
++        n.is_element() && n.tag_name().name() == tag
++            && child(*n, "Address").and_then(|a| a.text()).map(str::trim) == Some(address)
++    })
++}
++
++/// Declara el temporizador o contador en el proyecto si todavía no existe.
++fn ensure_block(xml: &str, address: &str) -> Result<String, String> {
++    let (prefix, section, tag) = block_of(address);
++    let index = block_index(prefix, address)?;
++    let doc = Document::parse(xml).map_err(|e| e.to_string())?;
++    if find_block(&doc, tag, address).is_some() {
++        return Ok(xml.to_string());
++    }
++    let values = if prefix == "%TM" { "<Preset>5</Preset><Base>OneSecond</Base>" } else { "<Preset>10</Preset>" };
++    let entry = format!("<{tag}><Address>{address}</Address><Index>{index}</Index><Symbol /><Comment />{values}</{tag}>");
++    let sc = child(doc.root_element(), "SoftwareConfiguration").ok_or("falta SoftwareConfiguration")?;
++    if let Some(list) = child(sc, section) {
++        return Ok(append_xml_child(xml, list.range(), section, &entry));
++    }
++    let range = sc.range();
++    let close = xml[range.clone()]
++        .rfind("</SoftwareConfiguration>")
++        .map(|i| range.start + i)
++        .ok_or("SoftwareConfiguration no se pudo editar")?;
++    Ok(splice(xml, close..close, &format!("<{section}>{entry}</{section}>")))
++}
++
++fn configure_block(xml: &str, address: &str, preset: u32, base: &str, kind: &str) -> Result<String, String> {
++    const BASES: [&str; 5] = ["OneMilliSecond", "TenMilliSeconds", "OneHundredMilliSeconds", "OneSecond", "OneMinute"];
++    let address = normalize_address(address);
++    let (prefix, _, tag) = block_of(&address);
++    block_index(prefix, &address)?;
++    if preset > 9999 {
++        return Err("el preset va de 0 a 9999".into());
++    }
++    let timer = prefix == "%TM";
++    if timer && (!BASES.contains(&base) || !["TON", "TOF", "TP"].contains(&kind)) {
++        return Err("base de tiempo o tipo de temporizador inválido".into());
++    }
++    let xml = ensure_block(xml, &address)?;
++    let doc = Document::parse(&xml).map_err(|e| e.to_string())?;
++    let range = find_block(&doc, tag, &address).ok_or("no se encontró el bloque")?.range();
++    let mut t = set_tag(&xml[range.clone()], "Preset", Some(&preset.to_string()));
++    if timer {
++        t = set_tag(&t, "Base", Some(base));
++        // TON es el valor por defecto: el XML de Schneider no lo escribe.
++        t = set_tag(&t, "Type", (kind != "TON").then_some(kind));
++    }
++    Ok(splice(&xml, range, &t))
++}
++
+ fn drum_bit_xml(index: usize, steps: usize, output: Option<&str>, mask: u8) -> String {
+     let cells = (0..8).map(|step| {
+         if step >= steps {
+@@ -537,6 +623,10 @@ fn place(
+     } else {
+         None
+     };
++    if let (Some(_), Some(addr)) = (block_section(actual_kind), desc_norm.as_deref()) {
++        let xml = ensure_block(xml, addr)?;
++        return place_entity(&xml, (pou, rung), (row, col), actual_kind, Some(addr), None, w, h);
++    }
+     if actual_kind == "Drum" {
+         if let Some(addr) = desc_norm.as_deref() {
+             let xml = ensure_drum(xml, addr)?;
+@@ -673,6 +763,11 @@ fn set(
+         t = set_tag(&t, "ChosenConnection", Some(&conn_text(c)));
+     }
+     let out = splice(xml, e.range, &t);
++    if block_section(&e.kind).is_some() {
++        if let Some(addr) = norm_desc.as_deref().filter(|a| !a.is_empty()) {
++            return ensure_block(&out, addr);
++        }
++    }
+     if e.kind == "Drum" {
+         if let Some(addr) = norm_desc.as_deref().filter(|a| !a.is_empty()) {
+             return ensure_drum(&out, addr);
+diff --git a/src/web.rs b/src/web.rs
+index 8a203cd..f6b9dea 100644
+--- a/src/web.rs
++++ b/src/web.rs
+@@ -698,8 +698,13 @@ impl Live {
+             }).collect::<Vec<_>>().join(",");
+             format!("{{\"a\":{},\"count\":{},\"bits\":[{}]}}", js(&d.address), d.steps_number.unwrap_or(8), bits)
+         }).collect::<Vec<_>>().join(",");
++        let timers = self.project.timers.iter().map(|t| {
++            format!("{}:[{},{},{}]", js(&t.address), t.preset.unwrap_or(0), js(t.base.as_deref().unwrap_or("OneSecond")), js(&t.kind))
++        });
++        let counters = self.project.counters.iter().map(|c| format!("{}:[{}]", js(&c.address), c.preset.unwrap_or(0)));
++        let blocks = timers.chain(counters).collect::<Vec<_>>().join(",");
+         format!(
+-            "{{\"inputs\":[{}],\"outputs\":[{}],\"ain\":[{}],\"aout\":[{}],\"symbols\":{{{}}},\"edit\":{},\"rev\":{},\"pous\":[{}],\"layout\":{{{}}},\"drums\":[{}]}}",
++            "{{\"blocks\":{{{blocks}}},\"inputs\":[{}],\"outputs\":[{}],\"ain\":[{}],\"aout\":[{}],\"symbols\":{{{}}},\"edit\":{},\"rev\":{},\"pous\":[{}],\"layout\":{{{}}},\"drums\":[{}]}}",
+             io(&self.inputs),
+             io(&self.outputs),
+             names(&self.ain),
+@@ -887,6 +892,10 @@ fn build_op(q: &HashMap<String, String>) -> Result<edit::Op, String> {
+         }).collect();
+         return Ok(edit::Op::ConfigureDrum { address: g("addr").to_string(), steps, outputs, masks });
+     }
++    if g("op") == "block_config" {
++        let preset = g("preset").parse().map_err(|_| "preset inválido (0 a 9999)".to_string())?;
++        return Ok(edit::Op::ConfigureBlock { address: g("addr").to_string(), preset, base: g("base").to_string(), kind: g("type").to_string() });
++    }
+     let pou = n("pou")?;
+     Ok(match g("op") {
+         "addrung" => edit::Op::AddRung { pou },
+diff --git a/src/web/live.js b/src/web/live.js
+index c3e4dcd..6688e87 100644
+--- a/src/web/live.js
++++ b/src/web/live.js
+@@ -30,11 +30,12 @@
+     ['SetCoil', 'Bobina Set  (S)', 'addr'],
+     ['ResetCoil', 'Bobina Reset  (R)', 'addr'],
+     ['Expr', 'Comparaci\u00f3n / Operaci\u00f3n  [ cmp | op ]', 'expr'],
++    ['Timer', 'Temporizador (TM)', 'addr'],
++    ['Counter', 'Contador (C)', 'addr'],
+     ['Drum', 'Tambor (DR)', 'addr'],
+   ];
+   const COILS = new Set(['Coil', 'NegatedCoil', 'SetCoil', 'ResetCoil']);
+   const EXPR_KINDS = new Set(['Comparison', 'Operation', 'Expr']);
+-  const SOON = ['Temporizador (TM)', 'Contador (C)'];
+   const SIZE = { Timer: [2, 2], Counter: [2, 4], Drum: [2, 2], Comparison: [2, 1], Operation: [2, 1], Expr: [2, 1] };
+   const firstSvg = document.querySelector('svg.rung-svg');
+   const COLS = 11;
+@@ -405,7 +406,7 @@
+       const d = el('input', {
+         type: 'text',
+         value: e[3],
+-        placeholder: kind === 'Drum' ? '%DR0' : isCoil ? '%Q0.0, %M0...' : '%I0.0, %Q0.0, %M0...',
++        placeholder: kind === 'Timer' ? '%TM0' : kind === 'Counter' ? '%C0' : kind === 'Drum' ? '%DR0' : isCoil ? '%Q0.0, %M0...' : '%I0.0, %Q0.0, %M0...',
+       });
+       const x = el('input', { type: 'text', value: e[4], placeholder: kind === 'Operation' ? '%MW0 := 5  (o INC %MW0)' : '%MW0 > 5' });
+       const l = el('input', { type: 'checkbox', checked: !!e[5] });
+@@ -454,6 +455,27 @@
+         const target = isExpr ? x : needAddr ? d : null;
+         if (target) setTimeout(() => { target.focus(); target.select(); }, 0);
+       }
++      if (kind === 'Timer' || kind === 'Counter') {
++        const address = (e[3] || '').toUpperCase();
++        const cfg = (info.blocks || {})[address];
++        if (!cfg) {
++          box.append(el('div', { className: 'small', textContent: 'Escrib\u00ed la direcci\u00f3n (' + (kind === 'Timer' ? '%TM0' : '%C0') + ') y toc\u00e1 Aplicar para poder configurarlo.' }));
++        } else {
++          const select = (options, value) => {
++            const s = el('select');
++            options.forEach(([v, t]) => s.append(el('option', { value: v, textContent: t, selected: v === value })));
++            return s;
++          };
++          const preset = el('input', { type: 'number', min: 0, max: 9999, value: cfg[0] });
++          const base = select([['OneMilliSecond', '1 ms'], ['TenMilliSeconds', '10 ms'], ['OneHundredMilliSeconds', '100 ms'], ['OneSecond', '1 s'], ['OneMinute', '1 min']], cfg[1]);
++          const type = select([['TON', 'TON (retardo al conectar)'], ['TOF', 'TOF (retardo al desconectar)'], ['TP', 'TP (pulso)']], cfg[2]);
++          const save = el('button', { className: 'btn', textContent: 'Guardar configuraci\u00f3n' });
++          save.onclick = () => editCall({ op: 'block_config', addr: address, preset: preset.value, base: base.value, type: type.value });
++          box.append(el('h3', { textContent: 'Configurar ' + address }), el('label', {}, 'Preset ', preset));
++          if (kind === 'Timer') box.append(el('label', {}, 'Base ', base), el('label', {}, 'Tipo ', type));
++          box.append(el('div', { className: 'bar' }, save));
++        }
++      }
+       if (kind === 'Drum') {
+         const address = d.value.trim().toUpperCase();
+         const cfg = (info.drums || []).find((x) => x.a === address);
+@@ -524,7 +546,6 @@
+       el('h2', { textContent: 'Bloques' }));
+     const list = el('div', { className: 'palette' });
+     PALETTE.forEach(([kind, text]) => list.append(toolBtn('place:' + kind, text)));
+-    SOON.forEach((t) => list.append(el('button', { className: 'btn', disabled: true, title: 'Todav\u00eda no se pueden crear desde ac\u00e1: necesitan configuraci\u00f3n propia en el proyecto.', textContent: t + ' \u2014 pr\u00f3ximamente' })));
+     panel.append(list,
+       el('div', { className: 'small', textContent: 'Eleg\u00ed un bloque y toc\u00e1 una celda: se coloca primero y despu\u00e9s escrib\u00eds la direcci\u00f3n o expresi\u00f3n (Enter para aplicar). Las letras se pasan solas a may\u00fasculas con %.' }),
+       el('h2', { textContent: 'Elemento seleccionado' }));
+diff --git a/tests/bloques_edicion.rs b/tests/bloques_edicion.rs
+new file mode 100644
+index 0000000..eb68914
+--- /dev/null
++++ b/tests/bloques_edicion.rs
+@@ -0,0 +1,77 @@
++use smbp::edit::{apply, Op};
++use smbp::{parse_str, Simulator};
++
++fn place(xml: &str, rung: usize, col: usize, kind: &str, addr: &str) -> String {
++    apply(xml, &Op::Place { pou: 0, rung, row: 0, col, kind: kind.into(), descriptor: Some(addr.into()), expression: None }).unwrap()
++}
++
++/// Proyecto sin secciones de temporizadores ni contadores, con un rung vacío.
++fn vacio() -> String {
++    "<ProjectDescriptor><SoftwareConfiguration><Pous><ProgramOrganizationUnits><Rungs><RungEntity><LadderElements></LadderElements></RungEntity></Rungs></ProgramOrganizationUnits></Pous></SoftwareConfiguration></ProjectDescriptor>".into()
++}
++
++fn armar(kind: &str, addr: &str, pin_col: usize) -> String {
++    let mut x = place(&vacio(), 0, 0, "NormalContact", "%I0.0");
++    for c in 1..pin_col {
++        x = place(&x, 0, c, "Line", "");
++    }
++    x = place(&x, 0, pin_col, kind, addr);
++    for c in pin_col + 2..10 {
++        x = place(&x, 0, c, "Line", "");
++    }
++    place(&x, 0, 10, "Coil", "%Q0.0")
++}
++
++#[test]
++fn temporizador_creado_y_configurado() {
++    let x = armar("Timer", "%TM0", 1);
++    // En el contador, CU está en la fila 2; acá alcanza con IN en la fila 0.
++    let x = apply(&x, &Op::ConfigureBlock { address: "%TM0".into(), preset: 2, base: "OneHundredMilliSeconds".into(), kind: "TON".into() }).unwrap();
++    let mut s = Simulator::new(parse_str(&x).unwrap());
++    s.write("%I0.0", 1).unwrap();
++    s.scan();
++    assert!(!s.bit("%Q0.0"));
++    for _ in 0..100 {
++        s.scan();
++    }
++    assert!(s.bit("%Q0.0"));
++}
++
++#[test]
++fn contador_creado_y_configurado() {
++    let mut x = place(&vacio(), 0, 2, "Counter", "%C3");
++    x = apply(&x, &Op::ConfigureBlock { address: "%C3".into(), preset: 2, base: String::new(), kind: String::new() }).unwrap();
++    // Contacto y cables hasta el pin CU (fila 2).
++    for (col, kind, addr) in [(0, "NormalContact", "%I0.0"), (1, "Line", "")] {
++        x = apply(&x, &Op::Place { pou: 0, rung: 0, row: 2, col, kind: kind.into(), descriptor: Some(addr.into()), expression: None }).unwrap();
++    }
++    let p = parse_str(&x).unwrap();
++    assert_eq!(p.counter("%C3").unwrap().preset, Some(2));
++    let mut s = Simulator::new(p);
++    for _ in 0..2 {
++        s.write("%I0.0", 1).unwrap();
++        s.scan();
++        s.write("%I0.0", 0).unwrap();
++        s.scan();
++    }
++    assert_eq!(s.counter_state("%C3").unwrap().value, 2);
++    assert!(s.counter_state("%C3").unwrap().d);
++}
++
++#[test]
++fn rechaza_direcciones_y_presets_invalidos() {
++    let bad = Op::Place { pou: 0, rung: 0, row: 0, col: 0, kind: "Timer".into(), descriptor: Some("%C0".into()), expression: None };
++    assert!(apply(&vacio(), &bad).is_err());
++    assert!(apply(&vacio(), &Op::ConfigureBlock { address: "%C0".into(), preset: 10000, base: String::new(), kind: String::new() }).is_err());
++}
++
++#[test]
++fn reconfigura_el_proyecto_de_ejemplo_sin_duplicar() {
++    let x = std::fs::read_to_string("Ladder-prueba/test.smbp").unwrap();
++    let x = x.trim_start_matches('\u{feff}');
++    let y = apply(x, &Op::ConfigureBlock { address: "%TM0".into(), preset: 7, base: "OneSecond".into(), kind: "TOF".into() }).unwrap();
++    let (a, b) = (parse_str(x).unwrap(), parse_str(&y).unwrap());
++    assert_eq!(a.timers.len(), b.timers.len());
++    assert_eq!(b.timer("%TM0").unwrap().preset, Some(7));
++    assert_eq!(b.timer("%TM0").unwrap().kind, "TOF");
++}
+diff --git a/tests/edicion.rs b/tests/edicion.rs
+index dfe3f12..b135714 100644
+--- a/tests/edicion.rs
++++ b/tests/edicion.rs
+@@ -83,7 +83,7 @@ fn crear_valida_celdas_y_tipos() {
+     }).unwrap();
+     let cmp_el = elementos(&cmp_mid).into_iter().find(|e| e.row == 1).unwrap();
+     assert_eq!((cmp_el.kind, cmp_el.col), (ElementKind::Comparison, 4));
+-    assert!(place(&x, 1, 0, "Timer", "%TM1").is_err(), "temporizador aún no se crea");
++    assert!(place(&x, 1, 0, "Timer", "%TM1").is_ok(), "el temporizador ya se puede crear");
+     // Ahora se puede colocar primero el bloque sin dirección ni expresión y completarlo después.
+     let vacio = place(&x, 1, 0, "NormalContact", "").unwrap();
+     assert!(elementos(&vacio).iter().find(|e| e.row == 1).unwrap().descriptor.is_none());
+@@ -270,7 +270,7 @@ fn servidor_edita_simula_deshace_y_guarda() {
+     let e = l.handle("/api/edit", "op=place&pou=0&rung=0&row=0&col=9&kind=Comparison&expr=%25MW0%20%3E%205");
+     assert_eq!(e.status, 400);
+     assert!(e.body.contains("ocupada"), "{}", e.body);
+-    assert_eq!(l.handle("/api/edit", "op=place&pou=0&rung=0&row=1&col=1&kind=Timer").status, 400);
++    assert_eq!(l.handle("/api/edit", "op=place&pou=0&rung=0&row=1&col=1&kind=Inventado").status, 400);
+     assert_eq!(l.handle("/api/edit", "op=volar&pou=0").status, 400);
+ 
+     // Guardar una copia: no toca el original.
