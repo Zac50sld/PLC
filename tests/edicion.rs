@@ -71,18 +71,76 @@ fn crear_valida_celdas_y_tipos() {
         descriptor: None, expression: Some("%MW0 > 5".into()),
     });
     assert!(c(9).unwrap_err().contains("ocupada"));
-    assert!(c(10).unwrap_err().contains("no entra"));
+    assert!(c(10).unwrap_err().contains("ocupada"), "en col 10 se corre a 9–10 y choca con la bobina");
+    // En una fila libre, colocar Expr en col 10 lo corre a 9–10 y lo crea como Operation; antes, Comparison.
+    let op_end = apply(&x, &Op::Place {
+        pou: 0, rung: 0, row: 1, col: 10, kind: "Expr".into(), descriptor: None, expression: None,
+    }).unwrap();
+    let op_el = elementos(&op_end).into_iter().find(|e| e.row == 1).unwrap();
+    assert_eq!((op_el.kind, op_el.col), (ElementKind::Operation, 9));
+    let cmp_mid = apply(&x, &Op::Place {
+        pou: 0, rung: 0, row: 1, col: 4, kind: "Expr".into(), descriptor: None, expression: None,
+    }).unwrap();
+    let cmp_el = elementos(&cmp_mid).into_iter().find(|e| e.row == 1).unwrap();
+    assert_eq!((cmp_el.kind, cmp_el.col), (ElementKind::Comparison, 4));
     assert!(place(&x, 1, 0, "Timer", "%TM1").is_err(), "temporizador aún no se crea");
-    assert!(place(&x, 1, 0, "NormalContact", "").is_err(), "falta la dirección");
-    assert!(apply(&x, &Op::Place {
+    // Ahora se puede colocar primero el bloque sin dirección ni expresión y completarlo después.
+    let vacio = place(&x, 1, 0, "NormalContact", "").unwrap();
+    assert!(elementos(&vacio).iter().find(|e| e.row == 1).unwrap().descriptor.is_none());
+    let cmp_vacia = apply(&x, &Op::Place {
         pou: 0, rung: 0, row: 1, col: 0, kind: "Comparison".into(), descriptor: None, expression: None,
-    }).is_err(), "falta la expresión");
+    }).unwrap();
+    assert!(elementos(&cmp_vacia).iter().find(|e| e.row == 1).unwrap().expression.is_none());
+
+    // Normaliza minúsculas y agrega '%' si falta.
+    let norm = place(&x, 1, 0, "NormalContact", "i0.2").unwrap();
+    assert_eq!(elementos(&norm).iter().find(|e| e.row == 1).unwrap().descriptor.as_deref(), Some("%I0.2"));
+    let norm_coil = place(&x, 1, 10, "Coil", "q0.3").unwrap();
+    assert_eq!(elementos(&norm_coil).iter().find(|e| e.row == 1).unwrap().descriptor.as_deref(), Some("%Q0.3"));
+
+    // Una bobina nunca puede llevar una entrada %I.
+    assert!(place(&x, 1, 10, "Coil", "%I0.1").is_err());
+    assert!(place(&x, 1, 10, "SetCoil", "i0.0").is_err());
+    assert!(apply(&x, &Op::Set {
+        pou: 0, rung: 0, row: 0, col: 10,
+        descriptor: Some("%i0.1".into()), expression: None, left: None, right: None,
+    }).is_err());
+
     // Poner un contacto sobre una celda con cable lo reemplaza.
     let y = place(&x, 0, 3, "NegatedContact", "%I0.7").unwrap();
     let e = elementos(&y);
     assert_eq!(e.iter().filter(|e| e.row == 0 && e.col == 3).count(), 1);
     assert_eq!(e.iter().find(|e| e.col == 3).unwrap().kind, ElementKind::NegatedContact);
     assert_eq!(e.len(), 11);
+}
+
+#[test]
+fn cablear_horizontal_y_vertical_en_una_sola_operacion() {
+    use smbp::edit::WireSeg;
+    let empty = "<ProjectDescriptor><Name>t</Name><SoftwareConfiguration><Pous><ProgramOrganizationUnits>\
+         <Name>P</Name><Rungs><RungEntity><LadderElements />\
+         <InstructionLines /><Name /></RungEntity></Rungs></ProgramOrganizationUnits></Pous>\
+         <Timers /><Counters /><Drums /></SoftwareConfiguration></ProjectDescriptor>";
+    let with_el = place(empty, 0, 0, "NormalContact", "i0.0").unwrap();
+    let with_el = place(&with_el, 0, 4, "Coil", "q0.0").unwrap();
+    let with_el = place(&with_el, 1, 0, "NormalContact", "i0.1").unwrap();
+    let wired = apply(&with_el, &Op::Wire {
+        pou: 0,
+        rung: 0,
+        segs: vec![
+            WireSeg::H { row: 0, col: 0, left: false, right: true },
+            WireSeg::H { row: 0, col: 1, left: true, right: true },
+            WireSeg::H { row: 0, col: 2, left: true, right: true },
+            WireSeg::H { row: 0, col: 3, left: true, right: true },
+            WireSeg::H { row: 0, col: 4, left: true, right: false },
+            WireSeg::V { row: 0, col: 0 },
+        ],
+    }).unwrap();
+    let els = elementos(&wired);
+    assert_eq!(els.iter().filter(|e| e.kind == ElementKind::Line).count(), 3);
+    assert!(els.iter().find(|e| e.row == 0 && e.col == 0).unwrap().conn.down);
+    assert!(els.iter().find(|e| e.row == 1 && e.col == 0).unwrap().conn.up);
+    assert!(parse_str(&wired).unwrap().all_issues().is_empty());
 }
 
 #[test]
@@ -236,5 +294,34 @@ fn servidor_edita_simula_deshace_y_guarda() {
     assert_eq!(l.handle("/api/save", "mode=overwrite").status, 200);
     assert_eq!(std::fs::read_to_string(dir.join("proy.smbp.bak")).unwrap(), x);
     assert_eq!(parse_str(&std::fs::read_to_string(&path).unwrap()).unwrap().pous[0].rungs.len(), 2);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn configurar_tambor_sin_pou_y_validar_expresiones() {
+    use smbp::web::Live;
+    let x = xml();
+    let dir = std::env::temp_dir().join(format!("smbp_drum_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("proy.smbp");
+    std::fs::write(&path, &x).unwrap();
+
+    let mut l = Live::new(parse_str(&x).unwrap(), "proy.smbp", Some(&x));
+    l.enable_edit(x, path, false);
+
+    // Expresión inválida se rechaza al colocar.
+    let bad = l.handle(
+        "/api/edit",
+        "op=place&pou=0&rung=0&row=1&col=0&kind=Comparison&expr=1%20%2B",
+    );
+    assert_eq!(bad.status, 400);
+
+    // drum_config funciona sin el parámetro `pou`.
+    let res = l.handle(
+        "/api/edit",
+        "op=drum_config&addr=%25DR0&steps=2&output0=%25M1&b0s1=1",
+    );
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert!(l.state_json().contains("\"dr\":[[\"%DR0\",0,2,0]]"), "{}", l.state_json());
     std::fs::remove_dir_all(&dir).ok();
 }

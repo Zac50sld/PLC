@@ -115,6 +115,26 @@ fn comparacion_y_operacion() {
 }
 
 #[test]
+fn operaciones_reales_se_ejecutan_y_se_prueban_con_guion() {
+    let e = ent("Operation", 0, 0, "Left", None).replace(
+        "<Row>",
+        "<OperationExpression>%MF0 := %MF0 * 2.0</OperationExpression><Row>",
+    );
+    let mut s = Simulator::new(proyecto(&e, ""));
+    let mut output = Vec::new();
+    let report = run_script(
+        &mut s,
+        "set %MF0 1.25\nscan\nexpect %MF0 = 2.5\nprint %MF0\ndump",
+        &mut output,
+    )
+    .unwrap();
+    assert_eq!(report.passed, 1);
+    assert_eq!(report.failed, 0);
+    assert!(String::from_utf8(output).unwrap().contains("%MF0 = 2.5"));
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+}
+
+#[test]
 fn flanco_ascendente_conduce_un_solo_scan() {
     let mut e = ent("RisingEdge", 0, 0, "Left, Right", Some("%I0.0"));
     e += &lines(0, 1, 9);
@@ -151,4 +171,29 @@ fn tiempos_del_guion() {
     assert_eq!(parse_time("1.5s"), Ok(1500));
     assert_eq!(parse_time("1min"), Ok(60_000));
     assert!(parse_time("5").is_err());
+}
+
+#[test]
+fn reloj_s4_alterna_con_scan_por_defecto() {
+    let mut s = Simulator::new(proyecto("", ""));
+    let first = s.read("%S4").unwrap();
+    s.scan();
+    let second = s.read("%S4").unwrap();
+    assert_ne!(first, second, "%S4 no debe quedar trabado cuando scan_ms = 10");
+}
+
+#[test]
+fn wordbit_de_salida_analogica_se_aplica_al_final_del_scan() {
+    let mut e = ent("Operation", 0, 0, "Left", None).replace(
+        "<Row>",
+        "<OperationExpression>%QW0.100:X0 := 1</OperationExpression><Row>",
+    );
+    e += &ent("Operation", 1, 0, "Left", None).replace(
+        "<Row>",
+        "<OperationExpression>%MW0 := %QW0.100:X0</OperationExpression><Row>",
+    );
+    let mut s = Simulator::new(proyecto(&e, ""));
+    s.scan();
+    assert_eq!(s.read("%MW0").unwrap(), 0, "dentro del mismo scan aún se lee el valor previo");
+    assert_eq!(s.read("%QW0.100:X0").unwrap(), 1, "al final del scan se aplica %QW0.100:X0");
 }

@@ -22,6 +22,7 @@ pub mod parser;
 pub mod render;
 pub mod script;
 pub mod sim;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod web;
 
 pub use model::*;

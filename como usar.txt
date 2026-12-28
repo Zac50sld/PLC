@@ -1,0 +1,17 @@
+Usá siempre el mismo lanzador: smbp-abrir.exe (no hace falta crear un .bat ni otro .exe nuevo tras cada cambio).
+
+1. Hacé doble clic en smbp-abrir.exe para elegir:
+   - [1] Abrir un archivo .smbp existente (o pegá/arrastrá la ruta directo).
+   - [2] Crear un proyecto .smbp nuevo (te pide nombre, carpeta, entradas y salidas digitales, y lo abre listo para editar).
+   También podés arrastrar un .smbp directamente encima de smbp-abrir.exe, o ejecutar .\smbp-abrir.exe --nuevo.
+2. El lanzador compila automáticamente la última versión de smbp-web si detecta cambios y abre el simulador en un puerto libre.
+3. Si querés saltar la verificación con cargo, ejecutalo desde PowerShell con: .\smbp-abrir.exe "RUTA_QUE_COPIASTE" --no-build
+
+Si no sabés dónde están tus ladders, abrí PowerShell y ejecutá:
+Get-ChildItem -Path $env:USERPROFILE -Recurse -Filter *.smbp -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+
+Para generar sólo el HTML estático (vista sin simulación):
+target\release\smbp-view.exe "RUTA_QUE_COPIASTE"
+
+Si alguna vez necesitás recompilar el lanzador en sí:
+cargo build --release --bin smbp-abrir

@@ -1,4 +1,4 @@
-//! Operandos (`%I0.0`, `%MW1`, `%TM0.V`, `%MW10:X3`...) y memoria del simulador.
+//! Operandos (`%I0.0`, `%MW1`, `%MF0`, `%TM0.V`...) y memoria del simulador.
 
 use std::collections::HashMap;
 
@@ -17,6 +17,8 @@ pub enum Operand {
     Bit(String),
     /// `%MW0`, `%IW0.100`, `%QW0.100`, `%MD4`...
     Word(String),
+    /// Real de 32 bits IEEE-754: `%MF0`.
+    Real(String),
     /// Bit de una palabra: `%MW2009:X0` -> (`%MW2009`, 0).
     WordBit(String, u32),
     /// Campo de un bloque: (tipo, dirección base, campo). Ej.: (Timer, `%TM0`, `V`).
@@ -35,10 +37,13 @@ pub fn parse_operand(text: &str) -> Option<Operand> {
         return None;
     }
 
-    // Acceso a un bit de palabra: %MW10:X3
+    // Acceso a un bit de palabra: %MW10:X3 (0..=15 en 16 bits, 0..=31 en 32 bits).
     if let Some((base, suffix)) = s.split_once(':') {
+        if !matches!(parse_operand(base), Some(Operand::Word(_))) {
+            return None;
+        }
         let n = suffix.strip_prefix('X')?.parse::<u32>().ok()?;
-        if n > 31 {
+        if n >= word_width(base) {
             return None;
         }
         return Some(Operand::WordBit(base.to_string(), n));
@@ -75,6 +80,10 @@ pub fn parse_operand(text: &str) -> Option<Operand> {
     }
 
     let b = letters.as_bytes();
+    if letters == "MF" {
+        return (!rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+            .then_some(Operand::Real(s));
+    }
     let is_word = b.len() >= 2
         && matches!(b[0], b'I' | b'Q' | b'M' | b'K' | b'S')
         && matches!(b[1], b'W' | b'D' | b'F');
@@ -112,6 +121,7 @@ pub fn wrap_word(addr: &str, v: i64) -> (i64, bool) {
 pub struct Memory {
     bits: HashMap<String, bool>,
     words: HashMap<String, i64>,
+    reals: HashMap<String, f32>,
 }
 
 impl Memory {
@@ -134,6 +144,18 @@ impl Memory {
     /// Escribe la palabra tal cual; el ajuste de rango lo hace quien llama (`wrap_word`).
     pub fn set_word(&mut self, addr: &str, v: i64) {
         self.words.insert(normalize(addr), v);
+    }
+
+    pub fn real(&self, addr: &str) -> f64 {
+        self.reals.get(&normalize(addr)).copied().unwrap_or(0.0) as f64
+    }
+
+    pub fn set_real(&mut self, addr: &str, v: f64) -> Result<(), String> {
+        if !v.is_finite() || v.abs() > f32::MAX as f64 {
+            return Err(format!("valor real fuera de rango para {addr}: {v}"));
+        }
+        self.reals.insert(normalize(addr), v as f32);
+        Ok(())
     }
 
     pub fn word_bit(&self, addr: &str, n: u32) -> bool {
@@ -164,6 +186,16 @@ impl Memory {
         v.sort();
         v
     }
+
+    pub fn real_dump(&self) -> Vec<(String, f64)> {
+        let mut v: Vec<(String, f64)> = self
+            .reals
+            .iter()
+            .filter_map(|(k, x)| (*x != 0.0).then_some((k.clone(), *x as f64)))
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
 }
 
 #[cfg(test)]
@@ -190,6 +222,11 @@ mod tests {
         );
         assert_eq!(parse_operand("MW0"), None);
         assert_eq!(parse_operand("%"), None);
+        assert_eq!(parse_operand("%MF0"), Some(Operand::Real("%MF0".into())));
+        assert_eq!(parse_operand("%MF0.1"), None);
+        assert_eq!(parse_operand("%I0.0:X0"), None);
+        assert_eq!(parse_operand("%MW0:X16"), None);
+        assert_eq!(parse_operand("%MD0:X31"), Some(Operand::WordBit("%MD0".into(), 31)));
     }
 
     #[test]
@@ -207,5 +244,14 @@ mod tests {
         assert!(m.word_bit("%MW5", 3));
         m.set_word_bit("%MW5", 3, false);
         assert_eq!(m.word("%MW5"), 0);
+    }
+
+    #[test]
+    fn reales_se_guardan_con_precision_de_32_bits() {
+        let mut m = Memory::new();
+        m.set_real("%MF0", 1.25).unwrap();
+        assert!((m.real("%MF0") - 1.25).abs() < f32::EPSILON as f64);
+        assert_eq!(m.real_dump(), vec![("%MF0".into(), 1.25)]);
+        assert!(m.set_real("%MF0", f64::INFINITY).is_err());
     }
 }

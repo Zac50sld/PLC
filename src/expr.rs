@@ -1,12 +1,13 @@
 //! Expresiones de los bloques `Comparison` y `Operation`:
 //! `%MW1 >= 500`, `%C0.V = 9999`, `%MW0 := %MW1 * 2 + 10`, `INC %MW3`.
 //!
-//! Todo se calcula con enteros de 64 bits; el ajuste a 16/32 bits al guardar lo
-//! hace el simulador. Los reales (`%MF`) todavía no están soportados.
+//! Las operaciones enteras usan 64 bits; los reales (`%MF`) usan `f64` durante
+//! la expresión y se guardan como IEEE-754 de 32 bits.
 
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
     Num(i64),
+    Float(f64),
     Operand(String),
     Ident(String),
     LParen,
@@ -46,6 +47,7 @@ pub enum BinOp {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Num(i64),
+    Float(f64),
     Operand(String),
     Neg(Box<Expr>),
     Not(Box<Expr>),
@@ -64,6 +66,9 @@ pub enum Stmt {
 /// Quien sabe leer el valor de un operando (lo implementa el simulador).
 pub trait Env {
     fn read(&self, operand: &str) -> Result<i64, String>;
+    fn read_real(&self, operand: &str) -> Result<f64, String> {
+        self.read(operand).map(|v| v as f64)
+    }
 }
 
 // --- tokenizador ------------------------------------------------------------
@@ -122,15 +127,35 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
                 out.push(Tok::Num(v));
                 continue;
             }
-            // 1.5 (se trunca)
+            // Reales decimales y notación exponencial, por ejemplo 1.5 o 1E-3.
+            let mut is_float = false;
             if i + 1 < n && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
                 i += 1;
                 while i < n && chars[i].is_ascii_digit() {
                     i += 1;
                 }
+                is_float = true;
+            }
+            if i < n && matches!(chars[i], 'e' | 'E') {
+                let exponent = i;
+                i += 1;
+                if i < n && matches!(chars[i], '+' | '-') {
+                    i += 1;
+                }
+                let digits = i;
+                while i < n && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if digits == i {
+                    let txt: String = chars[start..i].iter().collect();
+                    return Err(format!("exponente inválido: {txt} (posición {})", exponent + 1));
+                }
+                is_float = true;
+            }
+            if is_float {
                 let txt: String = chars[start..i].iter().collect();
                 let f: f64 = txt.parse().map_err(|_| format!("número inválido: {txt}"))?;
-                out.push(Tok::Num(f as i64));
+                out.push(Tok::Float(f));
                 continue;
             }
             let txt: String = chars[start..i].iter().collect();
@@ -325,6 +350,7 @@ impl Parser {
     fn primary(&mut self) -> Result<Expr, String> {
         match self.bump() {
             Some(Tok::Num(n)) => Ok(Expr::Num(n)),
+            Some(Tok::Float(n)) => Ok(Expr::Float(n)),
             Some(Tok::Operand(s)) => Ok(Expr::Operand(s)),
             Some(Tok::LParen) => {
                 let e = self.or()?;
@@ -407,7 +433,7 @@ pub fn parse_stmt(s: &str) -> Result<Stmt, String> {
 
 // --- evaluación -------------------------------------------------------------
 
-/// `true` si la expresión da un resultado lógico (comparaciones y combinaciones).
+/// `true` si la expresión da un resultado lógico (comparaciones, bits y combinaciones).
 fn is_bool(e: &Expr) -> bool {
     match e {
         Expr::Bin(op, a, b) => match op {
@@ -416,6 +442,15 @@ fn is_bool(e: &Expr) -> bool {
             _ => false,
         },
         Expr::Not(x) => is_bool(x),
+        Expr::Operand(s) => match crate::memory::parse_operand(s) {
+            Some(crate::memory::Operand::Bit(_)) | Some(crate::memory::Operand::WordBit(_, _)) => {
+                true
+            }
+            Some(crate::memory::Operand::Field(_, _, f)) => {
+                matches!(f.as_str(), "Q" | "E" | "D" | "F")
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -425,11 +460,24 @@ fn arg<'a>(name: &str, args: &'a [Expr], n: usize) -> Result<&'a Expr, String> {
         .ok_or_else(|| format!("{name}: faltan argumentos"))
 }
 
+fn eval_shift(name: &str, x: i64, n: i64) -> Result<i64, String> {
+    if !(0..=63).contains(&n) {
+        return Err(format!("{name}: cantidad de bits fuera de rango ({n})"));
+    }
+    let n = n as u32;
+    Ok(match name {
+        "SHL" => x.wrapping_shl(n),
+        "SHR" => x.wrapping_shr(n),
+        "ROL" => (x as u16).rotate_left(n % 16) as i16 as i64,
+        _ => (x as u16).rotate_right(n % 16) as i16 as i64,
+    })
+}
+
 fn call(name: &str, args: &[Expr], env: &dyn Env) -> Result<i64, String> {
-    let x = eval(arg(name, args, 0)?, env)?;
     match name {
-        "ABS" => Ok(x.wrapping_abs()),
+        "ABS" => Ok(eval(arg(name, args, 0)?, env)?.wrapping_abs()),
         "SQRT" => {
+            let x = eval(arg(name, args, 0)?, env)?;
             if x < 0 {
                 Err("SQRT de un número negativo".to_string())
             } else {
@@ -437,25 +485,25 @@ fn call(name: &str, args: &[Expr], env: &dyn Env) -> Result<i64, String> {
             }
         }
         "SHL" | "SHR" | "ROL" | "ROR" => {
+            let x = eval(arg(name, args, 0)?, env)?;
             let n = eval(arg(name, args, 1)?, env)?;
-            if !(0..=63).contains(&n) {
-                return Err(format!("{name}: cantidad de bits fuera de rango ({n})"));
-            }
-            let n = n as u32;
-            Ok(match name {
-                "SHL" => x << n,
-                "SHR" => x >> n,
-                "ROL" => (x as u16).rotate_left(n % 16) as i16 as i64,
-                _ => (x as u16).rotate_right(n % 16) as i16 as i64,
-            })
+            eval_shift(name, x, n)
         }
         other => Err(format!("función no soportada: {other}")),
     }
 }
 
 pub fn eval(e: &Expr, env: &dyn Env) -> Result<i64, String> {
+    if has_real(e) {
+        let v = eval_real(e, env)?;
+        if !v.is_finite() || v < i64::MIN as f64 || v > i64::MAX as f64 {
+            return Err("resultado real fuera del rango entero".to_string());
+        }
+        return Ok(v as i64);
+    }
     Ok(match e {
         Expr::Num(n) => *n,
+        Expr::Float(n) => *n as i64,
         Expr::Operand(s) => env.read(s)?,
         Expr::Neg(x) => eval(x, env)?.wrapping_neg(),
         Expr::Not(x) => {
@@ -497,6 +545,69 @@ pub fn eval(e: &Expr, env: &dyn Env) -> Result<i64, String> {
             }
         }
         Expr::Call(name, args) => call(name, args, env)?,
+    })
+}
+
+pub fn has_real(e: &Expr) -> bool {
+    match e {
+        Expr::Float(_) => true,
+        Expr::Operand(s) => matches!(crate::memory::parse_operand(s), Some(crate::memory::Operand::Real(_))),
+        Expr::Neg(x) | Expr::Not(x) => has_real(x),
+        Expr::Bin(_, a, b) => has_real(a) || has_real(b),
+        Expr::Call(_, args) => args.iter().any(has_real),
+        Expr::Num(_) => false,
+    }
+}
+
+pub fn eval_real(e: &Expr, env: &dyn Env) -> Result<f64, String> {
+    Ok(match e {
+        Expr::Num(n) => *n as f64,
+        Expr::Float(n) => *n,
+        Expr::Operand(s) => env.read_real(s)?,
+        Expr::Neg(x) => -eval_real(x, env)?,
+        Expr::Not(x) => {
+            let v = eval_real(x, env)?;
+            if is_bool(x) { (v == 0.0) as u8 as f64 } else { (!(v as i64)) as f64 }
+        }
+        Expr::Bin(op, a, b) => {
+            let x = eval_real(a, env)?;
+            let y = eval_real(b, env)?;
+            match op {
+                BinOp::Or => ((x as i64) | (y as i64)) as f64,
+                BinOp::Xor => ((x as i64) ^ (y as i64)) as f64,
+                BinOp::And => ((x as i64) & (y as i64)) as f64,
+                BinOp::Eq => (x == y) as u8 as f64,
+                BinOp::Ne => (x != y) as u8 as f64,
+                BinOp::Lt => (x < y) as u8 as f64,
+                BinOp::Gt => (x > y) as u8 as f64,
+                BinOp::Le => (x <= y) as u8 as f64,
+                BinOp::Ge => (x >= y) as u8 as f64,
+                BinOp::Add => x + y,
+                BinOp::Sub => x - y,
+                BinOp::Mul => x * y,
+                BinOp::Div if y == 0.0 => return Err("división por cero".to_string()),
+                BinOp::Div => x / y,
+                BinOp::Mod if y == 0.0 => return Err("módulo por cero".to_string()),
+                BinOp::Mod => x % y,
+            }
+        }
+        Expr::Call(name, args) => match name.as_str() {
+            "ABS" => eval_real(arg(name, args, 0)?, env)?.abs(),
+            "SQRT" => {
+                let x = eval_real(arg(name, args, 0)?, env)?;
+                if x >= 0.0 {
+                    x.sqrt()
+                } else {
+                    return Err("SQRT de un número negativo".to_string());
+                }
+            }
+            "SHL" | "SHR" | "ROL" | "ROR" => {
+                let x = eval_real(arg(name, args, 0)?, env)? as i64;
+                let n = eval_real(arg(name, args, 1)?, env)? as i64;
+                eval_shift(name, x, n)? as f64
+            }
+            other => return Err(format!("función no soportada: {other}")),
+        },
     })
 }
 
@@ -577,5 +688,44 @@ mod tests {
         assert!(parse_expr("(1").is_err());
         assert!(parse_expr("1 2").is_err());
         assert!(parse_expr("").is_err());
+    }
+
+    #[test]
+    fn expresiones_reales_y_notacion_exponencial() {
+        struct RealEnv;
+        impl Env for RealEnv {
+            fn read(&self, _: &str) -> Result<i64, String> { Ok(0) }
+            fn read_real(&self, operand: &str) -> Result<f64, String> {
+                match operand {
+                    "%MF0" => Ok(1.25),
+                    _ => Err(format!("operando no válido: {operand}")),
+                }
+            }
+        }
+        let env = RealEnv;
+        let e = parse_expr("%MF0 * 2.0 + 1E-1").unwrap();
+        assert!((eval_real(&e, &env).unwrap() - 2.6).abs() < 1e-12);
+        assert_eq!(eval(&parse_expr("%MF0 >= 1.2").unwrap(), &env).unwrap(), 1);
+    }
+
+    #[test]
+    fn not_booleano_y_shift_anidado_con_reales() {
+        let v0 = vars(&[("%M0", 0), ("%M1", 1)]);
+        assert_eq!(calc("NOT %M0", &v0), 1);
+        assert_eq!(calc("NOT %M1", &v0), 0);
+        assert_eq!(calc("NOT %MW0:X0", &v0), 1);
+
+        struct RealEnv;
+        impl Env for RealEnv {
+            fn read(&self, _: &str) -> Result<i64, String> { Ok(0) }
+            fn read_real(&self, operand: &str) -> Result<f64, String> {
+                match operand {
+                    "%MF0" => Ok(1.0),
+                    _ => Err(format!("operando no válido: {operand}")),
+                }
+            }
+        }
+        let e = parse_expr("SHL(SHL(%MF0, 1), 1)").unwrap();
+        assert_eq!(eval(&e, &RealEnv).unwrap(), 4);
     }
 }

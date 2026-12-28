@@ -9,6 +9,7 @@ USO:
 
 OPCIONES:
     -o, --salida <archivo.html>   Dónde escribir el HTML (por defecto, junto al .smbp)
+        --guion <archivo.txt>    Ejecuta un guion y colorea la energía del último scan
         --info                    Sólo imprime el resumen del proyecto, sin generar HTML
         --check                   Lista las conexiones sin cerrar; sale con código 2 si hay
     -h, --help                    Muestra esta ayuda
@@ -17,6 +18,7 @@ OPCIONES:
 fn main() -> ExitCode {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
+    let mut script: Option<PathBuf> = None;
     let mut info = false;
     let mut check = false;
 
@@ -31,6 +33,13 @@ fn main() -> ExitCode {
             "--check" => check = true,
             "-o" | "--salida" => match args.next() {
                 Some(p) => output = Some(PathBuf::from(p)),
+                None => {
+                    eprintln!("falta el valor de {a}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            "--guion" => match args.next() {
+                Some(p) => script = Some(PathBuf::from(p)),
                 None => {
                     eprintln!("falta el valor de {a}");
                     return ExitCode::FAILURE;
@@ -80,7 +89,31 @@ fn main() -> ExitCode {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let html = smbp::html::render_project_html(&project, &source);
+    let html = if let Some(path) = script {
+        let text = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error al leer {}: {e}", path.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        let mut sim = smbp::Simulator::new(project.clone());
+        let mut output = Vec::new();
+        let report = match smbp::script::run_script(&mut sim, &text, &mut output) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error en el guion: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        print!("{}", String::from_utf8_lossy(&output));
+        if report.failed > 0 {
+            eprintln!("{} expectativa(s) fallaron; se generará la instantánea igualmente.", report.failed);
+        }
+        smbp::html::render_project_html_with_sim(&project, &source, &sim)
+    } else {
+        smbp::html::render_project_html(&project, &source)
+    };
     if let Err(e) = std::fs::write(&out, html) {
         eprintln!("error al escribir {}: {e}", out.display());
         return ExitCode::FAILURE;

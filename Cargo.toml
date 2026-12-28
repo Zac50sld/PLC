@@ -20,5 +20,9 @@ path = "src/sim_main.rs"
 name = "smbp-web"
 path = "src/web_main.rs"
 
+[[bin]]
+name = "smbp-abrir"
+path = "src/launcher.rs"
+
 [dependencies]
 roxmltree = "0.20"

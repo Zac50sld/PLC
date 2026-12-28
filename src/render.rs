@@ -11,9 +11,9 @@ use crate::model::*;
 
 pub const CELL_W: f64 = 96.0;
 pub const CELL_H: f64 = 64.0;
-const PAD_L: f64 = 24.0;
+pub const PAD_L: f64 = 24.0;
 const PAD_R: f64 = 24.0;
-const PAD_T: f64 = 12.0;
+pub const PAD_T: f64 = 12.0;
 const PAD_B: f64 = 8.0;
 
 /// Borde izquierdo de la columna `col`.
@@ -100,6 +100,23 @@ fn labels(s: &mut String, xm: f64, yc: f64, e: &Element) {
 
 /// Dibuja un rung completo y devuelve el `<svg>`.
 pub fn render_rung_svg(project: &Project, rung: &Rung) -> String {
+    render_rung_svg_inner(project, rung, None)
+}
+
+/// Renderiza el rung y marca los elementos cuyo nodo de salida tuvo energía en el último scan.
+pub fn render_rung_svg_with_energy(
+    project: &Project,
+    rung: &Rung,
+    nodes: &HashMap<(usize, usize), bool>,
+) -> String {
+    render_rung_svg_inner(project, rung, Some(nodes))
+}
+
+fn render_rung_svg_inner(
+    project: &Project,
+    rung: &Rung,
+    energy: Option<&HashMap<(usize, usize), bool>>,
+) -> String {
     let cols = rung.cols();
     let rows = rung.rows();
     let width = PAD_L + PAD_R + cols as f64 * CELL_W;
@@ -108,7 +125,7 @@ pub fn render_rung_svg(project: &Project, rung: &Rung) -> String {
     let mut s = String::new();
     let _ = write!(
         s,
-        r#"<svg class="rung-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" aria-label="Rung {}">"#,
+        r#"<svg class="rung-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" data-cell-w="{CELL_W}" data-cell-h="{CELL_H}" data-pad-l="{PAD_L}" data-pad-t="{PAD_T}" role="img" aria-label="Rung {}">"#,
         rung.index
     );
 
@@ -143,7 +160,11 @@ pub fn render_rung_svg(project: &Project, rung: &Rung) -> String {
     }
 
     for e in &rung.elements {
-        draw_element(&mut s, project, e, &by_out, &by_anchor);
+        let is_on = energy
+            .and_then(|m| m.get(&(e.row, e.out_col())))
+            .copied()
+            .unwrap_or(false);
+        draw_element(&mut s, project, e, &by_out, &by_anchor, is_on);
     }
 
     // Puntos de unión: nodos donde se juntan 3 o más ramas.
@@ -194,6 +215,7 @@ fn draw_element(
     e: &Element,
     by_out: &HashMap<(usize, usize), &Element>,
     by_anchor: &HashMap<(usize, usize), &Element>,
+    energized: bool,
 ) {
     let w = e.kind.width();
     let x0 = x_at(e.col);
@@ -201,10 +223,11 @@ fn draw_element(
     let xm = (x0 + x1) / 2.0;
     let yc = y_at(e.row);
     let right_out = e.conn.right || e.conn.up || e.conn.down;
+    let cls = if energized { "el-g energized" } else { "el-g" };
 
     let _ = write!(
         s,
-        r#"<g class="el-g" data-kind="{}" data-row="{}" data-col="{}"><title>{}</title>"#,
+        r#"<g class="{cls}" data-kind="{}" data-row="{}" data-col="{}"><title>{}</title>"#,
         esc(e.kind.xml_name()),
         e.row,
         e.col,
@@ -352,11 +375,12 @@ fn draw_block(
     // Pines de entrada (izquierda) y salida (derecha).
     for (k, name) in e.kind.input_pins().iter().enumerate() {
         let y = y_at(e.row + k);
-        // Se conecta si el elemento de la izquierda, en la fila de este pin, sale hacia acá.
+        // Se conecta si el elemento de la izquierda, en la fila de este pin, sale hacia acá
+        // (o es un bloque: en rungs MULTIFB puede omitir `Right`).
         let connected = e.col > 0
             && by_out
                 .get(&(e.row + k, e.col - 1))
-                .map(|n| n.conn.right)
+                .map(|n| n.conn.right || n.kind.is_block())
                 .unwrap_or(false);
         if connected {
             line(s, x0, y, bx0, y, "w");

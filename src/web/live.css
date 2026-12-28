@@ -21,6 +21,10 @@ aside#live td,aside#live th{padding:3px 6px}
 .rung-svg .dot.on{fill:var(--on)}
 .rung-svg .w,.rung-svg .el,.rung-svg .blk{transition:stroke .08s}
 select{font:inherit;font-size:12px;max-width:150px;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:2px}
+.drum-scroll{max-width:100%;overflow-x:auto;margin:5px 0}
+.drum-grid{white-space:nowrap;font-size:11px}
+.drum-grid input[type=text]{min-width:74px;width:82px}
+.drum-grid input[type=checkbox]{margin:0}
 .palette{display:flex;flex-direction:column;gap:4px;margin:4px 0}
 .palette .btn{text-align:left}
 .palette .btn:disabled{opacity:.5;cursor:not-allowed}
@@ -31,3 +35,8 @@ aside#live label{display:block;font-size:12px;margin:3px 0}
 .rung-svg .ed .cell{fill:transparent;stroke:var(--muted);stroke-width:.5;stroke-dasharray:3 4;cursor:pointer}
 .rung-svg .ed .cell:hover{fill:rgba(37,99,235,.14)}
 .rung-svg .ed .cell.sel{stroke:#2563eb;stroke-width:2;stroke-dasharray:none;fill:rgba(37,99,235,.16)}
+.rung-svg .ed.wiring,.rung-svg .ed.wiring .cell{cursor:crosshair;touch-action:none}
+.rung-svg .ed .wire-preview{stroke:var(--on);stroke-width:4;stroke-linecap:round;fill:none;pointer-events:none;opacity:.9}
+.rung-svg .ed .wire-node{fill:var(--on);pointer-events:none}
+.msg.err{color:#dc2626;font-weight:600}
+@media (prefers-color-scheme:dark){.msg.err{color:#f87171}}

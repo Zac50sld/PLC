@@ -152,13 +152,51 @@ pub fn read_analog_ranges(xml: &str) -> BTreeMap<String, (i64, i64)> {
         let find = |key: &str| {
             entry
                 .descendants()
-                .filter(|d| d.is_element() && d.tag_name().name().to_ascii_lowercase().contains(key))
+                .filter(|d| {
+                    if !d.is_element() {
+                        return false;
+                    }
+                    let name = d.tag_name().name().to_ascii_lowercase();
+                    !name.contains("minute")
+                        && !name.contains("terminal")
+                        && !name.contains("admin")
+                        && (name == key || name.starts_with(key) || name.ends_with(key))
+                })
                 .find_map(num)
         };
         if let (Some(lo), Some(hi)) = (find("min"), find("max")) {
             if lo <= hi {
                 out.entry(addr).or_insert((lo, hi));
             }
+        }
+    }
+    out
+}
+
+/// Escala física (voltios) de los canales analógicos cuyo tipo está declarado en el XML.
+pub fn read_analog_voltage_ranges(xml: &str) -> BTreeMap<String, (f64, f64)> {
+    let mut out = BTreeMap::new();
+    let Ok(doc) = roxmltree::Document::parse(xml) else {
+        return out;
+    };
+    for n in doc.descendants().filter(|n| n.is_element()) {
+        let Some(addr) = n.text().map(|t| t.trim().to_ascii_uppercase()) else { continue };
+        if !(addr.starts_with("%IW") || addr.starts_with("%QW")) || addr.contains(' ') {
+            continue;
+        }
+        let Some(entry) = n.parent() else { continue };
+        let voltage = entry.descendants().filter(|d| d.is_element()).find_map(|d| {
+            let kind = d.tag_name().name().to_ascii_lowercase();
+            if kind.contains("type_0_10v") {
+                Some((0.0, 10.0))
+            } else if kind.contains("type_0_5v") {
+                Some((0.0, 5.0))
+            } else {
+                None
+            }
+        });
+        if let Some(v) = voltage {
+            out.entry(addr).or_insert(v);
         }
     }
     out
@@ -193,6 +231,7 @@ struct EditState {
     bom: bool,
     dirty: bool,
     history: Vec<String>,
+    redo: Vec<String>,
     rev: u32,
 }
 
@@ -202,6 +241,7 @@ pub struct Live {
     sim: Simulator,
     manual: BTreeMap<String, bool>,
     links: Vec<(String, String)>,
+    analog_links: Vec<(String, String)>,
     paused: bool,
     speed: u32,
     acc_ms: f64,
@@ -213,6 +253,7 @@ pub struct Live {
     analog: BTreeMap<String, i64>,
     /// Rango (mín., máx.) configurado de cada analógica; por defecto 0 a 10000.
     ranges: BTreeMap<String, (i64, i64)>,
+    volts: BTreeMap<String, (f64, f64)>,
     symbols: BTreeMap<String, String>,
     source: String,
     edit: Option<EditState>,
@@ -250,6 +291,7 @@ impl Live {
             project,
             manual: BTreeMap::new(),
             links: Vec::new(),
+            analog_links: Vec::new(),
             paused: false,
             speed: 1,
             acc_ms: 0.0,
@@ -259,6 +301,7 @@ impl Live {
             aout,
             analog: BTreeMap::new(),
             ranges: xml.map(read_analog_ranges).unwrap_or_default(),
+            volts: xml.map(read_analog_voltage_ranges).unwrap_or_default(),
             symbols,
             source: source.to_string(),
             edit: None,
@@ -269,7 +312,7 @@ impl Live {
     /// Habilita la edición: `xml` es el texto actual, `path` el archivo donde guardar y `bom`
     /// indica si el original empezaba con BOM UTF-8 (se conserva al guardar).
     pub fn enable_edit(&mut self, xml: String, path: PathBuf, bom: bool) {
-        self.edit = Some(EditState { xml, path, bom, dirty: false, history: Vec::new(), rev: 0 });
+        self.edit = Some(EditState { xml, path, bom, dirty: false, history: Vec::new(), redo: Vec::new(), rev: 0 });
     }
 
     /// Vuelve a leer el proyecto desde `xml` conservando lo que no depende del programa
@@ -279,6 +322,7 @@ impl Live {
         let mut n = Live::new(project, &self.source, Some(xml));
         n.manual = std::mem::take(&mut self.manual);
         n.links = std::mem::take(&mut self.links);
+        n.analog_links = std::mem::take(&mut self.analog_links);
         n.analog = std::mem::take(&mut self.analog);
         n.paused = self.paused;
         n.speed = self.speed;
@@ -298,6 +342,7 @@ impl Live {
             if ed.history.len() > 100 {
                 ed.history.remove(0);
             }
+            ed.redo.clear();
         }
         ed.xml = xml;
         ed.dirty = true;
@@ -310,12 +355,30 @@ impl Live {
             return Response::err(400, "la edición no está habilitada (¿el archivo no es UTF-8?)");
         };
         let cur = ed.xml.clone();
-        if q.get("op").map(String::as_str) == Some("undo") {
-            let prev = self.edit.as_mut().and_then(|e| e.history.pop());
-            return match prev {
-                Some(p) => self.commit(p, false),
-                None => Response::err(400, "no hay nada para deshacer"),
-            };
+        match q.get("op").map(String::as_str) {
+            Some("undo") => {
+                let prev = self.edit.as_mut().and_then(|e| {
+                    let prev = e.history.pop()?;
+                    e.redo.push(e.xml.clone());
+                    Some(prev)
+                });
+                return match prev {
+                    Some(p) => self.commit(p, false),
+                    None => Response::err(400, "no hay nada para deshacer"),
+                };
+            }
+            Some("redo") => {
+                let next = self.edit.as_mut().and_then(|e| {
+                    let next = e.redo.pop()?;
+                    e.history.push(e.xml.clone());
+                    Some(next)
+                });
+                return match next {
+                    Some(n) => self.commit(n, false),
+                    None => Response::err(400, "no hay nada para rehacer"),
+                };
+            }
+            _ => {}
         }
         match build_op(q).and_then(|op| edit::apply(&cur, &op)) {
             Ok(x) => self.commit(x, true),
@@ -346,7 +409,7 @@ impl Live {
             let ext = ed.path.extension().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "smbp".into());
             ed.path.with_file_name(format!("{stem}_editado.{ext}"))
         };
-        if let Err(e) = std::fs::write(&target, &bytes) {
+        if let Err(e) = write_atomic(&target, &bytes) {
             return Response::err(500, &format!("no se pudo guardar: {e}"));
         }
         ed.dirty = false;
@@ -397,7 +460,20 @@ impl Live {
             let _ = self.sim.write(&a, v as i64);
         }
         for a in self.ain.clone() {
-            let v = self.analog.get(&a).copied().unwrap_or_else(|| self.range(&a).0);
+            let v = self.analog.get(&a).copied().or_else(|| {
+                let (input_min, input_max) = self.range(&a);
+                let (output, _) = self.analog_links.iter().find(|(_, input)| input == &a)?;
+                let (output_min, output_max) = self.range(output);
+                let raw = self.sim.mem.word(output).clamp(output_min, output_max);
+                if output_min == output_max {
+                    Some(input_min)
+                } else {
+                    let scaled = input_min as i128
+                        + (raw - output_min) as i128 * (input_max - input_min) as i128
+                            / (output_max - output_min) as i128;
+                    Some(scaled.clamp(input_min as i128, input_max as i128) as i64)
+                }
+            }).unwrap_or_else(|| self.range(&a).0);
             let _ = self.sim.write(&a, v);
         }
     }
@@ -460,6 +536,14 @@ impl Live {
                 }
                 Response::ok()
             }
+            "/api/analog-clear" => {
+                let a = get("a");
+                if !self.ain.iter().any(|x| x == a) {
+                    return Response::err(400, "entrada analógica desconocida");
+                }
+                self.analog.remove(a);
+                Response::ok()
+            }
             "/api/edit" => self.api_edit(&q),
             "/api/save" => self.api_save(get("mode")),
             "/api/link" => {
@@ -478,6 +562,22 @@ impl Live {
             "/api/unlink" => {
                 let l = (get("out").to_string(), get("in").to_string());
                 self.links.retain(|x| x != &l);
+                Response::ok()
+            }
+            "/api/analog-link" => {
+                let (o, i) = (get("out"), get("in"));
+                if !self.aout.iter().any(|a| a == o) || !self.ain.iter().any(|a| a == i) {
+                    return Response::err(400, "salida o entrada analógica desconocida");
+                }
+                let link = (o.to_string(), i.to_string());
+                self.analog_links.retain(|(_, input)| input != i);
+                self.analog.remove(i);
+                self.analog_links.push(link);
+                Response::ok()
+            }
+            "/api/analog-unlink" => {
+                let link = (get("out").to_string(), get("in").to_string());
+                self.analog_links.retain(|x| x != &link);
                 Response::ok()
             }
             "/api/ctl" => {
@@ -521,8 +621,13 @@ impl Live {
             v.iter()
                 .map(|a| {
                     let (lo, hi) = self.range(a);
+                    let (vmin, vmax) = self
+                        .volts
+                        .get(a)
+                        .map(|(lo, hi)| (lo.to_string(), hi.to_string()))
+                        .unwrap_or_else(|| ("null".into(), "null".into()));
                     format!(
-                        "{{\"a\":{},\"s\":{},\"min\":{lo},\"max\":{hi}}}",
+                        "{{\"a\":{},\"s\":{},\"min\":{lo},\"max\":{hi},\"vmin\":{vmin},\"vmax\":{vmax}}}",
                         js(a),
                         js(self.symbols.get(a).map(String::as_str).unwrap_or(""))
                     )
@@ -555,8 +660,20 @@ impl Live {
             }
         }
         let pous: Vec<String> = self.project.pous.iter().map(|p| js(&p.name)).collect();
+        let drums = self.project.drums.iter().map(|d| {
+            let bits = (0..16).map(|i| {
+                let bit = d.bits.iter().find(|b| b.index == i);
+                let output = bit.and_then(|b| b.output.as_deref()).unwrap_or("");
+                let states = (0..8).map(|step| match bit.and_then(|b| b.steps.get(step)) {
+                    Some(StepState::On) => "true",
+                    _ => "false",
+                }).collect::<Vec<_>>().join(",");
+                format!("{{\"output\":{},\"steps\":[{}]}}", js(output), states)
+            }).collect::<Vec<_>>().join(",");
+            format!("{{\"a\":{},\"count\":{},\"bits\":[{}]}}", js(&d.address), d.steps_number.unwrap_or(8), bits)
+        }).collect::<Vec<_>>().join(",");
         format!(
-            "{{\"inputs\":[{}],\"outputs\":[{}],\"ain\":[{}],\"aout\":[{}],\"symbols\":{{{}}},\"edit\":{},\"rev\":{},\"pous\":[{}],\"layout\":{{{}}}}}",
+            "{{\"inputs\":[{}],\"outputs\":[{}],\"ain\":[{}],\"aout\":[{}],\"symbols\":{{{}}},\"edit\":{},\"rev\":{},\"pous\":[{}],\"layout\":{{{}}},\"drums\":[{}]}}",
             io(&self.inputs),
             io(&self.outputs),
             names(&self.ain),
@@ -565,7 +682,8 @@ impl Live {
             self.edit.is_some(),
             self.edit.as_ref().map(|e| e.rev).unwrap_or(0),
             pous.join(","),
-            layout.join(",")
+            layout.join(","),
+            drums
         )
     }
 
@@ -573,13 +691,15 @@ impl Live {
         let mut s = String::new();
         let _ = write!(
             s,
-            "{{\"t\":{},\"scans\":{},\"paused\":{},\"speed\":{},\"rev\":{},\"dirty\":{},\"in\":[",
+            "{{\"t\":{},\"scans\":{},\"paused\":{},\"speed\":{},\"rev\":{},\"dirty\":{},\"can_undo\":{},\"can_redo\":{},\"in\":[",
             self.sim.time_ms,
             self.sim.scans,
             self.paused,
             self.speed,
             self.edit.as_ref().map(|e| e.rev).unwrap_or(0),
-            self.edit.as_ref().map(|e| e.dirty).unwrap_or(false)
+            self.edit.as_ref().map(|e| e.dirty).unwrap_or(false),
+            self.edit.as_ref().map(|e| !e.history.is_empty()).unwrap_or(false),
+            self.edit.as_ref().map(|e| !e.redo.is_empty()).unwrap_or(false)
         );
         let ins: Vec<String> = self
             .inputs
@@ -601,7 +721,19 @@ impl Live {
         let words = |v: &[String]| {
             v.iter().map(|a| self.sim.mem.word(a).to_string()).collect::<Vec<_>>().join(",")
         };
-        let _ = write!(s, "],\"ain\":[{}],\"aout\":[{}]", words(&self.ain), words(&self.aout));
+        let ain_manual = self
+            .ain
+            .iter()
+            .map(|a| (self.analog.contains_key(a) as u8).to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let _ = write!(
+            s,
+            "],\"ain\":[{}],\"ain_manual\":[{}],\"aout\":[{}]",
+            words(&self.ain),
+            ain_manual,
+            words(&self.aout)
+        );
         s.push_str(",\"links\":[");
         let links: Vec<String> = self
             .links
@@ -609,6 +741,13 @@ impl Live {
             .map(|(o, i)| format!("[{},{}]", js(o), js(i)))
             .collect();
         s.push_str(&links.join(","));
+        s.push_str("],\"alinks\":[");
+        let analog_links: Vec<String> = self
+            .analog_links
+            .iter()
+            .map(|(o, i)| format!("[{},{}]", js(o), js(i)))
+            .collect();
+        s.push_str(&analog_links.join(","));
         s.push_str("],\"mem\":[");
         let mem: Vec<String> = self
             .sim
@@ -619,6 +758,15 @@ impl Live {
             .map(|(k, v)| format!("[{},{}]", js(&k), v))
             .collect();
         s.push_str(&mem.join(","));
+        s.push_str("],\"reals\":[");
+        let reals: Vec<String> = self
+            .sim
+            .mem
+            .real_dump()
+            .into_iter()
+            .map(|(k, v)| format!("[{},{}]", js(&k), v))
+            .collect();
+        s.push_str(&reals.join(","));
         s.push_str("],\"tm\":[");
         let tms: Vec<String> = self
             .project
@@ -655,6 +803,24 @@ impl Live {
             })
             .collect();
         s.push_str(&cts.join(","));
+        s.push_str("],\"dr\":[");
+        let drs: Vec<String> = self
+            .project
+            .drums
+            .iter()
+            .map(|d| {
+                let st = self.sim.drum_state(&d.address);
+                let total = d.steps_number.unwrap_or(1);
+                format!(
+                    "[{},{},{},{}]",
+                    js(&d.address),
+                    st.map(|x| x.step).unwrap_or(0),
+                    total,
+                    st.map(|x| x.f).unwrap_or(false) as u8
+                )
+            })
+            .collect();
+        s.push_str(&drs.join(","));
         s.push_str("],\"rungs\":{");
         let mut rungs: Vec<String> = Vec::new();
         for (pi, pou) in self.project.pous.iter().enumerate() {
@@ -687,12 +853,41 @@ fn build_op(q: &HashMap<String, String>) -> Result<edit::Op, String> {
         "0" => Some(false),
         _ => None,
     };
+    if g("op") == "drum_config" {
+        let steps = n("steps")?;
+        let outputs = (0..16).map(|i| g(&format!("output{i}")).to_string()).collect();
+        let masks = (0..16).map(|i| {
+            (0..8).fold(0u8, |mask, step| if g(&format!("b{i}s{step}")) == "1" { mask | (1 << step) } else { mask })
+        }).collect();
+        return Ok(edit::Op::ConfigureDrum { address: g("addr").to_string(), steps, outputs, masks });
+    }
     let pou = n("pou")?;
     Ok(match g("op") {
         "addrung" => edit::Op::AddRung { pou },
         "delrung" => edit::Op::DelRung { pou, rung: n("rung")? },
         "delete" => edit::Op::Delete { pou, rung: n("rung")?, row: n("row")?, col: n("col")? },
         "vlink" => edit::Op::VLink { pou, rung: n("rung")?, row: n("row")?, col: n("col")? },
+        "wire" => {
+            let rung = n("rung")?;
+            let mut segs = Vec::new();
+            for part in g("segs").split(';').filter(|p| !p.is_empty()) {
+                let bits: Vec<&str> = part.split(':').collect();
+                match bits.as_slice() {
+                    ["h", r, c, l, rr] => segs.push(edit::WireSeg::H {
+                        row: r.parse().map_err(|_| format!("tramo inválido: {part}"))?,
+                        col: c.parse().map_err(|_| format!("tramo inválido: {part}"))?,
+                        left: *l == "1",
+                        right: *rr == "1",
+                    }),
+                    ["v", r, c] => segs.push(edit::WireSeg::V {
+                        row: r.parse().map_err(|_| format!("tramo inválido: {part}"))?,
+                        col: c.parse().map_err(|_| format!("tramo inválido: {part}"))?,
+                    }),
+                    _ => return Err(format!("tramo inválido: {part}")),
+                }
+            }
+            edit::Op::Wire { pou, rung, segs }
+        }
         "place" => edit::Op::Place {
             pou,
             rung: n("rung")?,
@@ -804,11 +999,45 @@ pub fn serve(live: Arc<Mutex<Live>>, listener: TcpListener) {
     }
 }
 
+fn write_atomic(target: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "smbp".into());
+    let tmp = target.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    if let Err(e) = std::fs::rename(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Comprueba que el valor de `Host` sea exactamente `127.0.0.1` o `localhost` (con puerto opcional).
+pub fn is_local_host(raw: &str) -> bool {
+    let h = raw.trim().to_ascii_lowercase();
+    let host = match h.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => h.as_str(),
+    };
+    matches!(host, "127.0.0.1" | "localhost")
+}
+
+fn is_local_origin(raw: &str) -> bool {
+    let s = raw.trim().to_ascii_lowercase();
+    let rest = s
+        .strip_prefix("http://")
+        .or_else(|| s.strip_prefix("https://"))
+        .unwrap_or("");
+    let authority = rest.split('/').next().unwrap_or("");
+    is_local_host(authority)
+}
+
 fn handle_conn(mut stream: TcpStream, live: Arc<Mutex<Live>>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let mut buf = Vec::new();
     let mut chunk = [0u8; 2048];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < 16 * 1024 {
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < 32 * 1024 {
         match stream.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
@@ -819,18 +1048,28 @@ fn handle_conn(mut stream: TcpStream, live: Arc<Mutex<Live>>) {
     let first = lines.next().unwrap_or("");
     let mut parts = first.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
-    // Sólo se atiende a páginas servidas desde localhost (evita DNS rebinding).
-    let host_ok = lines
-        .find(|l| l.to_ascii_lowercase().starts_with("host:"))
-        .map(|l| {
-            let h = l[5..].trim().to_ascii_lowercase();
-            h.starts_with("127.0.0.1") || h.starts_with("localhost")
-        })
-        .unwrap_or(false);
+    let mut host_ok = false;
+    let mut origin_ok = true;
+    let mut fetch_site_ok = true;
+    for l in lines {
+        if let Some((name, val)) = l.split_once(':') {
+            match name.trim().to_ascii_lowercase().as_str() {
+                "host" => host_ok = is_local_host(val),
+                "origin" => origin_ok = is_local_origin(val),
+                "sec-fetch-site" => {
+                    let v = val.trim().to_ascii_lowercase();
+                    fetch_site_ok = matches!(v.as_str(), "same-origin" | "none");
+                }
+                _ => {}
+            }
+        }
+    }
     let resp = if !host_ok {
         Response::err(403, "host no permitido")
     } else if method != "GET" && method != "POST" {
         Response::err(405, "método no permitido")
+    } else if method == "POST" && (!origin_ok || !fetch_site_ok) {
+        Response::err(403, "origen no permitido")
     } else {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         live.lock().unwrap_or_else(|e| e.into_inner()).handle(path, query)

@@ -1,0 +1,212 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ProjectDescriptor xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <ProjectVersion>3.0.0.0</ProjectVersion>
+  <ManagementLevel>FunctLevelMan21_0</ManagementLevel>
+  <Name>proyecto_nuevo</Name>
+  <FullName>C:\Users\Sebastian Schoffen\Documents\github\PLC\proyectos\proyecto_nuevo.smbp</FullName>
+  <CurrentCultureName>es-ES</CurrentCultureName>
+  <SoftwareConfiguration>
+    <Pous>
+      <ProgramOrganizationUnits>
+        <Name>Principal</Name>
+        <SectionNumber>0</SectionNumber>
+        <Rungs>
+          <RungEntity>
+            <LadderElements />
+            <InstructionLines />
+            <Name />
+            <MainComment />
+            <Label />
+            <IsLadderSelected>true</IsLadderSelected>
+          </RungEntity>
+        </Rungs>
+      </ProgramOrganizationUnits>
+    </Pous>
+    <Timers />
+    <Counters />
+    <Drums />
+  </SoftwareConfiguration>
+  <HardwareConfiguration>
+    <Plc>
+      <Cpu>
+        <Reference>TM200CE24T</Reference>
+        <DigitalInputs>
+            <DiscretInput>
+              <Address>%I0.0</Address>
+              <Index>0</Index>
+              <Symbol />
+              <Comment />
+              <DIFiltering>DIFilterings4ms</DIFiltering>
+              <DILatch>DILatchNo</DILatch>
+            </DiscretInput>
+            <DiscretInput>
+              <Address>%I0.1</Address>
+              <Index>1</Index>
+              <Symbol />
+              <Comment />
+              <DIFiltering>DIFilterings4ms</DIFiltering>
+              <DILatch>DILatchNo</DILatch>
+            </DiscretInput>
+            <DiscretInput>
+              <Address>%I0.2</Address>
+              <Index>2</Index>
+              <Symbol />
+              <Comment />
+              <DIFiltering>DIFilterings4ms</DIFiltering>
+              <DILatch>DILatchNo</DILatch>
+            </DiscretInput>
+            <DiscretInput>
+              <Address>%I0.3</Address>
+              <Index>3</Index>
+              <Symbol />
+              <Comment />
+              <DIFiltering>DIFilterings4ms</DIFiltering>
+              <DILatch>DILatchNo</DILatch>
+            </DiscretInput>
+            <DiscretInput>
+              <Address>%I0.4</Address>
+              <Index>4</Index>
+              <Symbol />
+              <Comment />
+              <DIFiltering>DIFilterings4ms</DIFiltering>
+              <DILatch>DILatchNo</DILatch>
+            </DiscretInput>
+            <DiscretInput>
+              <Address>%I0.5</Address>
+              <Index>5</Index>
+              <Symbol />
+              <Comment />
+              <DIFiltering>DIFilterings4ms</DIFiltering>
+              <DILatch>DILatchNo</DILatch>
+            </DiscretInput>
+            <DiscretInput>
+              <Address>%I0.6</Address>
+              <Index>6</Index>
+              <Symbol />
+              <Comment />
+              <DIFiltering>DIFilterings4ms</DIFiltering>
+              <DILatch>DILatchNo</DILatch>
+            </DiscretInput>
+            <DiscretInput>
+              <Address>%I0.7</Address>
+              <Index>7</Index>
+              <Symbol />
+              <Comment />
+              <DIFiltering>DIFilterings4ms</DIFiltering>
+              <DILatch>DILatchNo</DILatch>
+            </DiscretInput>
+            <DiscretInput>
+              <Address>%I0.8</Address>
+              <Index>8</Index>
+              <Symbol />
+              <Comment />
+              <DIFiltering>DIFilterings4ms</DIFiltering>
+              <DILatch>DILatchNo</DILatch>
+            </DiscretInput>
+            <DiscretInput>
+              <Address>%I0.9</Address>
+              <Index>9</Index>
+              <Symbol />
+              <Comment />
+              <DIFiltering>DIFilterings4ms</DIFiltering>
+              <DILatch>DILatchNo</DILatch>
+            </DiscretInput>
+            <DiscretInput>
+              <Address>%I0.10</Address>
+              <Index>10</Index>
+              <Symbol />
+              <Comment />
+              <DIFiltering>DIFilterings4ms</DIFiltering>
+              <DILatch>DILatchNo</DILatch>
+            </DiscretInput>
+            <DiscretInput>
+              <Address>%I0.11</Address>
+              <Index>11</Index>
+              <Symbol />
+              <Comment />
+              <DIFiltering>DIFilterings4ms</DIFiltering>
+              <DILatch>DILatchNo</DILatch>
+            </DiscretInput>
+            <DiscretInput>
+              <Address>%I0.12</Address>
+              <Index>12</Index>
+              <Symbol />
+              <Comment />
+              <DIFiltering>DIFilterings4ms</DIFiltering>
+              <DILatch>DILatchNo</DILatch>
+            </DiscretInput>
+            <DiscretInput>
+              <Address>%I0.13</Address>
+              <Index>13</Index>
+              <Symbol />
+              <Comment />
+              <DIFiltering>DIFilterings4ms</DIFiltering>
+              <DILatch>DILatchNo</DILatch>
+            </DiscretInput>
+        </DigitalInputs>
+        <DigitalOutputs>
+            <DiscretOutput>
+              <Address>%Q0.0</Address>
+              <Index>0</Index>
+              <Symbol />
+              <Comment />
+            </DiscretOutput>
+            <DiscretOutput>
+              <Address>%Q0.1</Address>
+              <Index>1</Index>
+              <Symbol />
+              <Comment />
+            </DiscretOutput>
+            <DiscretOutput>
+              <Address>%Q0.2</Address>
+              <Index>2</Index>
+              <Symbol />
+              <Comment />
+            </DiscretOutput>
+            <DiscretOutput>
+              <Address>%Q0.3</Address>
+              <Index>3</Index>
+              <Symbol />
+              <Comment />
+            </DiscretOutput>
+            <DiscretOutput>
+              <Address>%Q0.4</Address>
+              <Index>4</Index>
+              <Symbol />
+              <Comment />
+            </DiscretOutput>
+            <DiscretOutput>
+              <Address>%Q0.5</Address>
+              <Index>5</Index>
+              <Symbol />
+              <Comment />
+            </DiscretOutput>
+            <DiscretOutput>
+              <Address>%Q0.6</Address>
+              <Index>6</Index>
+              <Symbol />
+              <Comment />
+            </DiscretOutput>
+            <DiscretOutput>
+              <Address>%Q0.7</Address>
+              <Index>7</Index>
+              <Symbol />
+              <Comment />
+            </DiscretOutput>
+            <DiscretOutput>
+              <Address>%Q0.8</Address>
+              <Index>8</Index>
+              <Symbol />
+              <Comment />
+            </DiscretOutput>
+            <DiscretOutput>
+              <Address>%Q0.9</Address>
+              <Index>9</Index>
+              <Symbol />
+              <Comment />
+            </DiscretOutput>
+        </DigitalOutputs>
+      </Cpu>
+    </Plc>
+  </HardwareConfiguration>
+</ProjectDescriptor>

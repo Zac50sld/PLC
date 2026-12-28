@@ -20,9 +20,24 @@ cargo build --release
 # Resumen por consola (POU, rungs, elementos por tipo)
 ./target/release/smbp-view proyecto.smbp --info
 
+# Genera HTML con la energía del último scan ejecutado por un guion
+./target/release/smbp-view proyecto.smbp --guion examples/bomba1.txt
+
 # Verifica que todas las conexiones de la grilla cierren (código de salida 2 si no)
 ./target/release/smbp-view proyecto.smbp --check
 ```
+
+## Abrir un proyecto con doble clic o arrastrar y soltar
+
+Compilá el lanzador una única vez:
+
+```powershell
+cargo build --release --bin smbp-abrir
+```
+
+La copia lista para usar en la raíz del proyecto es `smbp-abrir.exe` (no hace falta crear un `.bat` ni un ejecutable distinto después de cada cambio). Al abrirlo con doble clic podés elegir entre **abrir un `.smbp` existente** (o arrastrarlo directo) o **crear un proyecto `.smbp` nuevo** (nombre, carpeta, cantidad de entradas/salidas digitales, listo para editar y simular). También podés usar `smbp-abrir.exe --nuevo` o arrastrar un `.smbp` encima del ejecutable.
+
+Cada vez que lo abrís, `smbp-abrir.exe` busca `Cargo.toml`, verifica si hubo cambios en el código, compila automáticamente la última versión de `smbp-web` y la ejecuta en un puerto libre (`--puerto 0`). Podés pasar `--no-build` para saltar la verificación con `cargo`. Dejá la ventana abierta mientras lo usás; cerrarla detiene el servidor.
 
 En Windows, el ejecutable es `target\release\smbp-view.exe` (igual para los otros dos). Si actualizás el programa, volvé a generar el HTML: es un archivo estático.
 
@@ -61,13 +76,15 @@ Esto se verificó contra proyectos reales: todas las conexiones cierran (`--chec
 
 ```bash
 ./target/release/smbp-sim proyecto.smbp examples/bomba1.txt --errores
-echo "run 30s
+echo "set %MF0 1.25
+print %MF0
+run 30s
 dump" | ./target/release/smbp-sim proyecto.smbp -
 ```
 
 El guion es texto con comandos: `set %I0.0 1`, `run 2s` (ms, s, min), `scan 3`, `print %TM0.V`, `expect %Q0.0 = 1`, `dump`, `scanms 10`. Sale con código 2 si algún `expect` falla; `--errores` lista operandos o expresiones que no se entendieron.
 
-Cómo ejecuta: cada rung se evalúa como flujo de energía sobre la grilla (izquierda a derecha; las ramas verticales se unen con OR), en el orden de los POU, y las bobinas escriben la memoria al instante (un rung ve lo que escribieron los anteriores). Incluye contactos normales/negados/de flanco, bobinas normal/set/reset, comparaciones y operaciones (`:=`, `INC`, `DEC`, `+ - * / MOD`, `AND/OR/XOR`, `ABS`, `SQRT`, `SHL/SHR/ROL/ROR`), temporizadores TON/TOF/TP, contadores (`R, S, CU, CD` → `E, D, F`) y tambor. Palabras `%MW` ajustadas a 16 bits y `%MD` a 32. Bits de sistema: `%S0/%S1/%S13` (primer scan) y relojes `%S4/%S5/%S6/%S7`.
+Cómo ejecuta: cada rung se evalúa como flujo de energía sobre la grilla (izquierda a derecha; las ramas verticales se unen con OR), en el orden de los POU. Las salidas digitales `%Q` y analógicas `%QW` se actualizan al final de cada scan. Incluye contactos normales/negados/de flanco, bobinas normal/set/reset, comparaciones y operaciones (`:=`, `INC`, `DEC`, `+ - * / MOD`, `AND/OR/XOR`, `ABS`, `SQRT`, `SHL/SHR/ROL/ROR`), temporizadores TON/TOF/TP, contadores (`R, S, CU, CD`) y tambor. Palabras `%MW` ajustadas a 16 bits, `%MD` a 32 y reales `%MF` en formato IEEE-754 de 32 bits. Bits de sistema: `%S0/%S1/%S13` (primer scan) y relojes `%S4/%S5/%S6/%S7`.
 
 ## Simulación en el navegador (`smbp-web`)
 
@@ -81,10 +98,27 @@ Levanta un servidor local (sin dependencias extra, sólo accesible desde tu comp
 - **Entradas**: cada entrada digital tiene un botón **Pulsar** (vale 1 mientras lo mantengas apretado) y una casilla **Fijo** (queda en 1 hasta que la destildes).
 - **Salidas**: una luz por cada salida digital.
 - **Enlaces salida → entrada**: elegí una salida y una entrada y «Conectar»; por ejemplo, que `%Q0.1` active `%I0.3`. La entrada vale 1 si está forzada a mano o si alguna salida enlazada vale 1 (con un scan de retraso).
+- **Enlaces analógicos**: conectá una `%QW` con una `%IW`; el valor se escala al rango configurado de la entrada con un scan de retraso. Si ajustás la entrada manualmente, ese valor tiene prioridad.
 - Pausa, reinicio y velocidad (x1, x5, x20, x100); temporizadores y contadores con su valor; memoria en uso.
 - Los cables del ladder se pintan de verde según la energía que les llega.
 
+En modo edición se pueden colocar tambores y asignarles una dirección `%DRn`. Sus propiedades permiten configurar de 1 a 8 pasos y los 16 bits de salida: cada bit puede escribir una marca `%M` o salida `%Q` en los pasos seleccionados. La secuencia 0 corresponde al paso 1. Al avanzar el tambor, las marcas se actualizan según el paso activo.
+
 Las entradas y salidas se toman de la configuración de hardware del `.smbp`; si no está, de las que aparecen en los rungs.
+
+## Simulador WebAssembly en el navegador
+
+El paquete `wasm/` permite abrir un `.smbp` directamente en el navegador: seleccioná el archivo, forzá operandos, ejecutá scans y consultá la energía del ladder. El archivo se procesa localmente en el navegador.
+
+```powershell
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked --bin wasm-bindgen
+cargo build --release --manifest-path wasm/Cargo.toml --target wasm32-unknown-unknown
+wasm-bindgen --target web --out-dir wasm/pkg --out-name smbp_wasm wasm/target/wasm32-unknown-unknown/release/smbp_wasm.wasm
+py -m http.server 8000 --directory wasm
+```
+
+Después abrí `http://localhost:8000` en el navegador. `wasm/index.html` es la interfaz del simulador; los archivos generados en `wasm/pkg/` no se guardan en Git.
 
 ## Estructura
 
@@ -107,13 +141,13 @@ tests/          tests con fixtures mínimos incluidos en el código
 docs/           documentación (RESUMEN.md)
 ```
 
-Un único crate de dependencia: `roxmltree`.
+El crate principal sólo depende de `roxmltree`; el paquete de navegador añade `wasm-bindgen`.
 
 ## Pendiente
 
-- Simulación: reales (`%MF`), contadores rápidos `%HSC`, PWM/PLS, mensajes `%MSG`, entradas/salidas analógicas con escalado y la imagen de E/S al inicio/fin del scan.
-- Mostrar la energía en vivo también en las páginas que genera `smbp-view` (hoy sólo en `smbp-web`).
+- Fuera del alcance por ahora: simular `%HSC`, PWM/PLS y `%MSG`. Los reales `%MF` ya se pueden leer, escribir y usar en expresiones. En `smbp-web`, los canales analógicos configurados como 0–5 V o 0–10 V muestran su valor convertido.
+- Mostrar la energía en vivo también en las páginas que genera `smbp-view`: `--guion` ya colorea una instantánea del último scan, y `smbp-web` mantiene la simulación interactiva en vivo.
 - Subrutinas (`Subroutines`) y otros bloques de la M221 (PID, registros de desplazamiento, etc.): hoy se leen como «tipo desconocido» si aparecen en un rung, pero sólo se verificaron los tipos que hay en los proyectos de ejemplo.
-- `FallingEdge` y `NegatedCoil` están previstos por analogía con `RisingEdge` y `Coil`, pero todavía no aparecieron en ningún archivo real.
-- Compilar a WebAssembly para usar el lector dentro del simulador web.
-- Crear o editar `.smbp` (hoy sólo se leen).
+- `FallingEdge` y `NegatedCoil` ya se interpretan y simulan; falta confirmar su formato con un `.smbp` real.
+- Integrar el simulador WebAssembly en las páginas HTML autónomas generadas por `smbp-view`; por ahora el simulador WebAssembly tiene una interfaz propia en `wasm/`.
+- Crear proyectos `.smbp` desde cero ya está disponible desde `smbp-abrir.exe` (opción `2` o `--nuevo`). La edición de proyectos existentes está disponible en `smbp-web` (modo edición); `smbp-view` y `smbp-sim` siguen siendo de sólo lectura.

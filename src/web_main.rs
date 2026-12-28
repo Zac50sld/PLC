@@ -37,7 +37,7 @@ fn main() -> ExitCode {
             "--puerto" => match args.next().and_then(|s| s.parse().ok()) {
                 Some(p) => port = p,
                 None => {
-                    eprintln!("--puerto necesita un número");
+                    eprintln!("--puerto necesita un número (0 elige uno libre)");
                     return ExitCode::FAILURE;
                 }
             },
@@ -83,11 +83,18 @@ fn main() -> ExitCode {
     let listener = match TcpListener::bind(("127.0.0.1", port)) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("no se pudo usar el puerto {port}: {e}. Probá con --puerto 8081");
+            eprintln!("no se pudo usar el puerto {port}: {e}. Probá con --puerto 8081 o --puerto 0");
             return ExitCode::FAILURE;
         }
     };
-    let url = format!("http://127.0.0.1:{port}/");
+    let actual_port = match listener.local_addr() {
+        Ok(addr) => addr.port(),
+        Err(e) => {
+            eprintln!("no se pudo leer el puerto local: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let url = format!("http://127.0.0.1:{actual_port}/");
     println!("Simulador en {url}  (Ctrl+C para cerrar)");
     if open {
         abrir(&url);

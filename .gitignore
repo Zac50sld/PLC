@@ -1,3 +1,6 @@
 /target
+/target-tambores
+/*.exe
 *.html
 !examples/*.html
+!wasm/index.html

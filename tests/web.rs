@@ -152,6 +152,19 @@ fn servidor_real_por_socket() {
     assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
     assert!(ok.contains("{\"t\":"));
     assert!(get("evil.com").starts_with("HTTP/1.1 403"));
+    assert!(get("localhost.evil.com").starts_with("HTTP/1.1 403"));
+    assert!(get("127.0.0.1.evil.com").starts_with("HTTP/1.1 403"));
+
+    // POST con Origin externo se bloquea (CSRF).
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        s,
+        "POST /api/ctl?cmd=pause HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.com\r\n\r\n"
+    )
+    .unwrap();
+    let mut csrf = String::new();
+    s.read_to_string(&mut csrf).unwrap();
+    assert!(csrf.starts_with("HTTP/1.1 403"), "{csrf}");
 }
 
 #[test]
@@ -198,4 +211,61 @@ fn rango_analogico_se_lee_de_la_configuracion() {
     // Sin tocar el deslizador, la entrada arranca en su mínimo.
     l.advance(100.0);
     assert!(l.state_json().contains("\"ain\":[1000,100,0]"), "{}", l.state_json());
+}
+
+#[test]
+fn tipo_de_canal_analogico_se_convierte_a_voltios() {
+    use smbp::web::read_analog_voltage_ranges;
+    let cfg = "<AnalogInputs>\
+        <AnalogIO><Address>%IW0.100</Address><Type_0_10V>0</Type_0_10V><Minimum>0</Minimum><Maximum>1000</Maximum></AnalogIO>\
+        <AnalogIO><Address>%QW0.100</Address><Type_0_5V>16</Type_0_5V><Minimum>0</Minimum><Maximum>5000</Maximum></AnalogIO>\
+        </AnalogInputs>";
+    let x = xml().replace("</HardwareConfiguration>", &format!("{cfg}</HardwareConfiguration>"));
+    let ranges = read_analog_voltage_ranges(&x);
+    assert_eq!(ranges.get("%IW0.100"), Some(&(0.0, 10.0)));
+    assert_eq!(ranges.get("%QW0.100"), Some(&(0.0, 5.0)));
+    let info = live_with_xml(&x).handle("/api/info", "").body;
+    assert!(info.contains("\"vmin\":0,\"vmax\":10"), "{info}");
+    assert!(info.contains("\"vmin\":0,\"vmax\":5"), "{info}");
+}
+
+fn live_with_xml(x: &str) -> Live {
+    Live::new(parse_str(x).unwrap(), "t.smbp", Some(x))
+}
+
+#[test]
+fn enlace_analogico_escala_con_retraso_y_acepta_override_manual() {
+    let operation = ent("Operation", 0, "Left", None).replace(
+        "<Row>",
+        "<OperationExpression>%QW0.100 := 5000</OperationExpression><Row>",
+    );
+    let rung = format!("<RungEntity><LadderElements>{operation}</LadderElements></RungEntity>");
+    let mut x = xml().replace("</Rungs>", &format!("{rung}</Rungs>"));
+    let cfg = "<AnalogInputs>\
+        <AnalogIO><Address>%IW0.100</Address><Type_0_10V>0</Type_0_10V><Minimum>0</Minimum><Maximum>1000</Maximum></AnalogIO>\
+        <AnalogIO><Address>%QW0.100</Address><Type_0_5V>16</Type_0_5V><Minimum>0</Minimum><Maximum>5000</Maximum></AnalogIO>\
+        </AnalogInputs>";
+    x = x.replace("</HardwareConfiguration>", &format!("{cfg}</HardwareConfiguration>"));
+    let mut l = live_with_xml(&x);
+    assert_eq!(l.handle("/api/analog-link", "out=%25QW0.100&in=%25IW0.100").status, 200);
+    l.advance(10.0);
+    assert_eq!(l.sim().mem.word("%IW0.100"), 0, "el enlace tiene un scan de retraso");
+    l.advance(10.0);
+    assert_eq!(l.sim().mem.word("%IW0.100"), 1000, "0..5000 se escala a 0..1000");
+    assert!(l.state_json().contains("\"alinks\":[[\"%QW0.100\",\"%IW0.100\"]]"));
+    assert_eq!(l.handle("/api/analog", "a=%25IW0.100&v=250").status, 200);
+    l.advance(10.0);
+    assert_eq!(l.sim().mem.word("%IW0.100"), 250, "el valor manual prevalece");
+    assert!(l.state_json().contains("\"ain_manual\":[1]"), "{}", l.state_json());
+    // Quitar el override manual devuelve el control al enlace analógico.
+    assert_eq!(l.handle("/api/analog-clear", "a=%25IW0.100").status, 200);
+    l.advance(10.0);
+    assert_eq!(l.sim().mem.word("%IW0.100"), 1000);
+    assert!(l.state_json().contains("\"ain_manual\":[0]"));
+    // Los enlaces analógicos sobreviven a una recarga por edición.
+    let path = std::env::temp_dir().join(format!("smbp_reload_{}.smbp", std::process::id()));
+    l.enable_edit(x, path, false);
+    assert_eq!(l.handle("/api/edit", "op=addrung&pou=0").status, 200);
+    assert!(l.state_json().contains("\"alinks\":[[\"%QW0.100\",\"%IW0.100\"]]"));
+    assert!(l.state_json().contains("\"reals\":[") && l.state_json().contains("\"dr\":["));
 }

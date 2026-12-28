@@ -72,8 +72,13 @@ pub fn run_script(sim: &mut Simulator, text: &str, out: &mut dyn Write) -> Resul
                 if args.len() != 3 {
                     return Err(at("uso: set <operando> <valor>".into()));
                 }
-                let v = parse_value(args[2]).map_err(&at)?;
-                sim.write(args[1], v).map_err(&at)?;
+                if args[1].to_ascii_uppercase().starts_with("%MF") {
+                    let v: f64 = args[2].parse().map_err(|_| at(format!("valor real inválido: {}", args[2])))?;
+                    sim.write_real(args[1], v).map_err(&at)?;
+                } else {
+                    let v = parse_value(args[2]).map_err(&at)?;
+                    sim.write(args[1], v).map_err(&at)?;
+                }
             }
             "run" => {
                 let ms = parse_time(args.get(1).copied().unwrap_or("")).map_err(&at)?;
@@ -88,10 +93,17 @@ pub fn run_script(sim: &mut Simulator, text: &str, out: &mut dyn Write) -> Resul
             }
             "print" => {
                 for a in &args[1..] {
-                    match sim.read(a) {
-                        Ok(v) => writeln!(out, "{a} = {v}").ok(),
-                        Err(m) => writeln!(out, "{a}: {m}").ok(),
-                    };
+                    if a.to_ascii_uppercase().starts_with("%MF") {
+                        match sim.read_real(a) {
+                            Ok(v) => writeln!(out, "{a} = {v}").ok(),
+                            Err(m) => writeln!(out, "{a}: {m}").ok(),
+                        };
+                    } else {
+                        match sim.read(a) {
+                            Ok(v) => writeln!(out, "{a} = {v}").ok(),
+                            Err(m) => writeln!(out, "{a}: {m}").ok(),
+                        };
+                    }
                 }
             }
             "expect" => {
@@ -99,9 +111,16 @@ pub fn run_script(sim: &mut Simulator, text: &str, out: &mut dyn Write) -> Resul
                 let (lhs, rhs) = rest
                     .split_once('=')
                     .ok_or_else(|| at("uso: expect <operando> = <valor>".into()))?;
-                let want = parse_value(rhs.trim()).map_err(&at)?;
-                let got = sim.read(lhs.trim()).map_err(&at)?;
-                if got == want {
+                let (got, want, equal) = if lhs.trim().to_ascii_uppercase().starts_with("%MF") {
+                    let want: f64 = rhs.trim().parse().map_err(|_| at(format!("valor real inválido: {}", rhs.trim())))?;
+                    let got = sim.read_real(lhs.trim()).map_err(&at)?;
+                    (got.to_string(), want.to_string(), (got - want).abs() <= f32::EPSILON as f64 * got.abs().max(want.abs()).max(1.0) * 2.0)
+                } else {
+                    let want = parse_value(rhs.trim()).map_err(&at)?;
+                    let got = sim.read(lhs.trim()).map_err(&at)?;
+                    (got.to_string(), want.to_string(), got == want)
+                };
+                if equal {
                     rep.passed += 1;
                 } else {
                     rep.failed += 1;
@@ -117,6 +136,9 @@ pub fn run_script(sim: &mut Simulator, text: &str, out: &mut dyn Write) -> Resul
             }
             "dump" => {
                 for (k, v) in sim.mem.dump() {
+                    writeln!(out, "{k} = {v}").ok();
+                }
+                for (k, v) in sim.mem.real_dump() {
                     writeln!(out, "{k} = {v}").ok();
                 }
             }

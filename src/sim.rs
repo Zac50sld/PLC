@@ -55,6 +55,9 @@ pub struct Simulator {
     /// Problemas encontrados (expresiones inválidas, operandos desconocidos...), sin repetir.
     pub errors: Vec<String>,
     nodes: Vec<HashMap<(usize, usize), bool>>,
+    in_scan: bool,
+    pending_outputs: HashMap<String, bool>,
+    pending_word_outputs: HashMap<String, i64>,
 }
 
 impl Simulator {
@@ -81,6 +84,9 @@ impl Simulator {
             scans: 0,
             errors,
             nodes: vec![HashMap::new(); n],
+            in_scan: false,
+            pending_outputs: HashMap::new(),
+            pending_word_outputs: HashMap::new(),
         }
     }
 
@@ -90,6 +96,9 @@ impl Simulator {
 
     /// Un scan completo: todos los POU y rungs en orden.
     pub fn scan(&mut self) {
+        self.in_scan = true;
+        self.pending_outputs.clear();
+        self.pending_word_outputs.clear();
         let plans = std::mem::take(&mut self.plans);
         let mut all = Vec::with_capacity(plans.len());
         for (pi, plan) in plans.iter().enumerate() {
@@ -97,6 +106,13 @@ impl Simulator {
         }
         self.plans = plans;
         self.nodes = all;
+        self.in_scan = false;
+        for (address, value) in std::mem::take(&mut self.pending_outputs) {
+            self.mem.set_bit(&address, value);
+        }
+        for (address, value) in std::mem::take(&mut self.pending_word_outputs) {
+            self.mem.set_word(&address, value);
+        }
         self.time_ms += self.scan_ms;
         self.scans += 1;
     }
@@ -143,12 +159,34 @@ impl Simulator {
     /// Escribe un operando (`%I0.0`, `%MW3`, `%MW3:X2`, `%C0.P`...).
     pub fn write(&mut self, operand: &str, v: i64) -> Result<(), String> {
         match parse_operand(operand).ok_or_else(|| format!("operando no válido: {operand}"))? {
+            Operand::Bit(a) if self.in_scan && a.starts_with("%Q") => {
+                self.pending_outputs.insert(a, v != 0);
+            }
             Operand::Bit(a) => self.mem.set_bit(&a, v != 0),
             Operand::Word(a) => {
                 let (w, _) = wrap_word(&a, v);
-                self.mem.set_word(&a, w);
+                if self.in_scan && a.starts_with("%QW") {
+                    self.pending_word_outputs.insert(a, w);
+                } else {
+                    self.mem.set_word(&a, w);
+                }
             }
-            Operand::WordBit(a, n) => self.mem.set_word_bit(&a, n, v != 0),
+            Operand::Real(a) => self.mem.set_real(&a, v as f64)?,
+            Operand::WordBit(a, n) => {
+                if self.in_scan && a.starts_with("%QW") {
+                    let cur = self
+                        .pending_word_outputs
+                        .get(&a)
+                        .copied()
+                        .unwrap_or_else(|| self.mem.word(&a));
+                    let mask = 1i64 << n;
+                    let nw = if v != 0 { cur | mask } else { cur & !mask };
+                    let (nw, _) = wrap_word(&a, nw);
+                    self.pending_word_outputs.insert(a, nw);
+                } else {
+                    self.mem.set_word_bit(&a, n, v != 0);
+                }
+            }
             Operand::Field(kind, a, f) => match (kind, f.as_str()) {
                 (_, "P") => {
                     self.presets.insert(a, v.clamp(0, COUNTER_MAX as i64) as u32);
@@ -161,6 +199,14 @@ impl Simulator {
             },
         }
         Ok(())
+    }
+
+    pub fn write_real(&mut self, operand: &str, v: f64) -> Result<(), String> {
+        match parse_operand(operand).ok_or_else(|| format!("operando no válido: {operand}"))? {
+            Operand::Real(a) => self.mem.set_real(&a, v),
+            _ if v.is_finite() && v >= i64::MIN as f64 && v <= i64::MAX as f64 => self.write(operand, v as i64),
+            _ => Err(format!("valor real fuera del rango para {operand}: {v}")),
+        }
     }
 
     fn note(&mut self, msg: String) {
@@ -189,7 +235,14 @@ impl Simulator {
     }
 
     fn read_bit(&self, a: &str) -> bool {
-        let clock = |period: u64| (self.time_ms % period) < period / 2;
+        let clock = |period: u64| {
+            if period <= self.scan_ms {
+                // Evita que el bit quede fijo cuando scan_ms es múltiplo o >= al período.
+                self.scans % 2 == 0
+            } else {
+                (self.time_ms % period) < period / 2
+            }
+        };
         match a {
             "%S0" | "%S1" | "%S13" => self.scans == 0,
             "%S4" => clock(10),
@@ -430,7 +483,10 @@ impl Simulator {
 
     fn exec(&mut self, s: &Stmt, ctx: &str) {
         let res = match s {
+            Stmt::Assign(dest, e) if expr::has_real(e) || matches!(parse_operand(dest), Some(Operand::Real(_))) => expr::eval_real(e, &*self).and_then(|v| self.write_real(dest, v)),
             Stmt::Assign(dest, e) => expr::eval(e, &*self).and_then(|v| self.write(dest, v)),
+            Stmt::Inc(d) if matches!(parse_operand(d), Some(Operand::Real(_))) => self.read_real(d).and_then(|v| self.write_real(d, v + 1.0)),
+            Stmt::Dec(d) if matches!(parse_operand(d), Some(Operand::Real(_))) => self.read_real(d).and_then(|v| self.write_real(d, v - 1.0)),
             Stmt::Inc(d) => self.read(d).and_then(|v| self.write(d, v + 1)),
             Stmt::Dec(d) => self.read(d).and_then(|v| self.write(d, v - 1)),
         };
@@ -445,8 +501,16 @@ impl Env for Simulator {
         match parse_operand(operand).ok_or_else(|| format!("operando no válido: {operand}"))? {
             Operand::Bit(a) => Ok(self.read_bit(&a) as i64),
             Operand::Word(a) => Ok(self.mem.word(&a)),
+            Operand::Real(a) => Ok(self.mem.real(&a) as i64),
             Operand::WordBit(a, n) => Ok(self.mem.word_bit(&a, n) as i64),
             Operand::Field(kind, a, f) => self.read_field(kind, &a, &f),
+        }
+    }
+
+    fn read_real(&self, operand: &str) -> Result<f64, String> {
+        match parse_operand(operand).ok_or_else(|| format!("operando no válido: {operand}"))? {
+            Operand::Real(a) => Ok(self.mem.real(&a)),
+            _ => self.read(operand).map(|v| v as f64),
         }
     }
 }
