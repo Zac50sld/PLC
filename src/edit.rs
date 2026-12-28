@@ -19,6 +19,8 @@ use crate::parser::parse_str;
 
 /// Tipos que se pueden crear.
 pub const PLACEABLE: &[&str] = &[
+    "Timer",
+    "Counter",
     "Line",
     "VerticalLine",
     "NormalContact",
@@ -77,6 +79,8 @@ pub enum Op {
     Wire { pou: usize, rung: usize, segs: Vec<WireSeg> },
     AddRung { pou: usize },
     DelRung { pou: usize, rung: usize },
+    /// Preset (y, en temporizadores, base y tipo) de `%TMn` o `%Cn`.
+    ConfigureBlock { address: String, preset: u32, base: String, kind: String },
     ConfigureDrum { address: String, steps: usize, outputs: Vec<String>, masks: Vec<u8> },
 }
 
@@ -98,6 +102,10 @@ pub fn normalize_address(raw: &str) -> String {
 fn validate_descriptor(kind: &str, raw: &str) -> Result<String, String> {
     let norm = normalize_address(raw);
     if norm.is_empty() {
+        return Ok(norm);
+    }
+    if let Some((prefix, ..)) = block_section(kind) {
+        block_index(prefix, &norm)?;
         return Ok(norm);
     }
     if crate::memory::parse_operand(&norm).is_none() {
@@ -138,6 +146,7 @@ pub fn apply(xml: &str, op: &Op) -> Result<String, String> {
         Op::Wire { pou, rung, segs } => wire(xml, (*pou, *rung), segs)?,
         Op::AddRung { pou } => add_rung(xml, *pou)?,
         Op::DelRung { pou, rung } => del_rung(xml, *pou, *rung)?,
+        Op::ConfigureBlock { address, preset, base, kind } => configure_block(xml, address, *preset, base, kind)?,
         Op::ConfigureDrum { address, steps, outputs, masks } => {
             configure_drum(xml, address, *steps, outputs, masks)?
         }
@@ -264,7 +273,8 @@ fn set_tag(t: &str, tag: &str, v: Option<&str>) -> String {
     };
     match find_tag(t, tag) {
         Some((s, e)) => splice(t, s..e, &rep),
-        None if v.is_some() => match t.rfind("</LadderEntity>") {
+        // Antes del cierre del elemento (LadderEntity, TimerTM o Counter).
+        None if v.is_some() => match t.rfind("</") {
             Some(p) => splice(t, p..p, &rep),
             None => t.to_string(),
         },
@@ -426,6 +436,82 @@ fn ensure_drum(xml: &str, address: &str) -> Result<String, String> {
     }
 }
 
+/// (prefijo de dirección, sección del XML, etiqueta de cada entrada) de un bloque.
+fn block_section(kind: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match kind {
+        "Timer" => Some(("%TM", "Timers", "TimerTM")),
+        "Counter" => Some(("%C", "Counters", "Counter")),
+        _ => None,
+    }
+}
+
+fn block_index(prefix: &str, address: &str) -> Result<u32, String> {
+    address
+        .strip_prefix(prefix)
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|n| n.parse::<u32>().ok())
+        .filter(|n| *n <= 254)
+        .ok_or_else(|| format!("dirección inválida: «{address}» (usá {prefix}0 a {prefix}254)"))
+}
+
+fn block_of(address: &str) -> (&'static str, &'static str, &'static str) {
+    let kind = if address.starts_with("%TM") { "Timer" } else { "Counter" };
+    block_section(kind).expect("tipo de bloque conocido")
+}
+
+fn find_block<'a, 'i>(doc: &'a Document<'i>, tag: &str, address: &str) -> Option<Node<'a, 'i>> {
+    doc.descendants().find(|n| {
+        n.is_element() && n.tag_name().name() == tag
+            && child(*n, "Address").and_then(|a| a.text()).map(str::trim) == Some(address)
+    })
+}
+
+/// Declara el temporizador o contador en el proyecto si todavía no existe.
+fn ensure_block(xml: &str, address: &str) -> Result<String, String> {
+    let (prefix, section, tag) = block_of(address);
+    let index = block_index(prefix, address)?;
+    let doc = Document::parse(xml).map_err(|e| e.to_string())?;
+    if find_block(&doc, tag, address).is_some() {
+        return Ok(xml.to_string());
+    }
+    let values = if prefix == "%TM" { "<Preset>5</Preset><Base>OneSecond</Base>" } else { "<Preset>10</Preset>" };
+    let entry = format!("<{tag}><Address>{address}</Address><Index>{index}</Index><Symbol /><Comment />{values}</{tag}>");
+    let sc = child(doc.root_element(), "SoftwareConfiguration").ok_or("falta SoftwareConfiguration")?;
+    if let Some(list) = child(sc, section) {
+        return Ok(append_xml_child(xml, list.range(), section, &entry));
+    }
+    let range = sc.range();
+    let close = xml[range.clone()]
+        .rfind("</SoftwareConfiguration>")
+        .map(|i| range.start + i)
+        .ok_or("SoftwareConfiguration no se pudo editar")?;
+    Ok(splice(xml, close..close, &format!("<{section}>{entry}</{section}>")))
+}
+
+fn configure_block(xml: &str, address: &str, preset: u32, base: &str, kind: &str) -> Result<String, String> {
+    const BASES: [&str; 5] = ["OneMilliSecond", "TenMilliSeconds", "OneHundredMilliSeconds", "OneSecond", "OneMinute"];
+    let address = normalize_address(address);
+    let (prefix, _, tag) = block_of(&address);
+    block_index(prefix, &address)?;
+    if preset > 9999 {
+        return Err("el preset va de 0 a 9999".into());
+    }
+    let timer = prefix == "%TM";
+    if timer && (!BASES.contains(&base) || !["TON", "TOF", "TP"].contains(&kind)) {
+        return Err("base de tiempo o tipo de temporizador inválido".into());
+    }
+    let xml = ensure_block(xml, &address)?;
+    let doc = Document::parse(&xml).map_err(|e| e.to_string())?;
+    let range = find_block(&doc, tag, &address).ok_or("no se encontró el bloque")?.range();
+    let mut t = set_tag(&xml[range.clone()], "Preset", Some(&preset.to_string()));
+    if timer {
+        t = set_tag(&t, "Base", Some(base));
+        // TON es el valor por defecto: el XML de Schneider no lo escribe.
+        t = set_tag(&t, "Type", (kind != "TON").then_some(kind));
+    }
+    Ok(splice(&xml, range, &t))
+}
+
 fn drum_bit_xml(index: usize, steps: usize, output: Option<&str>, mask: u8) -> String {
     let cells = (0..8).map(|step| {
         if step >= steps {
@@ -537,6 +623,10 @@ fn place(
     } else {
         None
     };
+    if let (Some(_), Some(addr)) = (block_section(actual_kind), desc_norm.as_deref()) {
+        let xml = ensure_block(xml, addr)?;
+        return place_entity(&xml, (pou, rung), (row, col), actual_kind, Some(addr), None, w, h);
+    }
     if actual_kind == "Drum" {
         if let Some(addr) = desc_norm.as_deref() {
             let xml = ensure_drum(xml, addr)?;
@@ -673,6 +763,11 @@ fn set(
         t = set_tag(&t, "ChosenConnection", Some(&conn_text(c)));
     }
     let out = splice(xml, e.range, &t);
+    if block_section(&e.kind).is_some() {
+        if let Some(addr) = norm_desc.as_deref().filter(|a| !a.is_empty()) {
+            return ensure_block(&out, addr);
+        }
+    }
     if e.kind == "Drum" {
         if let Some(addr) = norm_desc.as_deref().filter(|a| !a.is_empty()) {
             return ensure_drum(&out, addr);

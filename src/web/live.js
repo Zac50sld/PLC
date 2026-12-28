@@ -30,11 +30,12 @@
     ['SetCoil', 'Bobina Set  (S)', 'addr'],
     ['ResetCoil', 'Bobina Reset  (R)', 'addr'],
     ['Expr', 'Comparaci\u00f3n / Operaci\u00f3n  [ cmp | op ]', 'expr'],
+    ['Timer', 'Temporizador (TM)', 'addr'],
+    ['Counter', 'Contador (C)', 'addr'],
     ['Drum', 'Tambor (DR)', 'addr'],
   ];
   const COILS = new Set(['Coil', 'NegatedCoil', 'SetCoil', 'ResetCoil']);
   const EXPR_KINDS = new Set(['Comparison', 'Operation', 'Expr']);
-  const SOON = ['Temporizador (TM)', 'Contador (C)'];
   const SIZE = { Timer: [2, 2], Counter: [2, 4], Drum: [2, 2], Comparison: [2, 1], Operation: [2, 1], Expr: [2, 1] };
   const firstSvg = document.querySelector('svg.rung-svg');
   const COLS = 11;
@@ -405,7 +406,7 @@
       const d = el('input', {
         type: 'text',
         value: e[3],
-        placeholder: kind === 'Drum' ? '%DR0' : isCoil ? '%Q0.0, %M0...' : '%I0.0, %Q0.0, %M0...',
+        placeholder: kind === 'Timer' ? '%TM0' : kind === 'Counter' ? '%C0' : kind === 'Drum' ? '%DR0' : isCoil ? '%Q0.0, %M0...' : '%I0.0, %Q0.0, %M0...',
       });
       const x = el('input', { type: 'text', value: e[4], placeholder: kind === 'Operation' ? '%MW0 := 5  (o INC %MW0)' : '%MW0 > 5' });
       const l = el('input', { type: 'checkbox', checked: !!e[5] });
@@ -453,6 +454,27 @@
       if (consumeFocusProp()) {
         const target = isExpr ? x : needAddr ? d : null;
         if (target) setTimeout(() => { target.focus(); target.select(); }, 0);
+      }
+      if (kind === 'Timer' || kind === 'Counter') {
+        const address = (e[3] || '').toUpperCase();
+        const cfg = (info.blocks || {})[address];
+        if (!cfg) {
+          box.append(el('div', { className: 'small', textContent: 'Escrib\u00ed la direcci\u00f3n (' + (kind === 'Timer' ? '%TM0' : '%C0') + ') y toc\u00e1 Aplicar para poder configurarlo.' }));
+        } else {
+          const select = (options, value) => {
+            const s = el('select');
+            options.forEach(([v, t]) => s.append(el('option', { value: v, textContent: t, selected: v === value })));
+            return s;
+          };
+          const preset = el('input', { type: 'number', min: 0, max: 9999, value: cfg[0] });
+          const base = select([['OneMilliSecond', '1 ms'], ['TenMilliSeconds', '10 ms'], ['OneHundredMilliSeconds', '100 ms'], ['OneSecond', '1 s'], ['OneMinute', '1 min']], cfg[1]);
+          const type = select([['TON', 'TON (retardo al conectar)'], ['TOF', 'TOF (retardo al desconectar)'], ['TP', 'TP (pulso)']], cfg[2]);
+          const save = el('button', { className: 'btn', textContent: 'Guardar configuraci\u00f3n' });
+          save.onclick = () => editCall({ op: 'block_config', addr: address, preset: preset.value, base: base.value, type: type.value });
+          box.append(el('h3', { textContent: 'Configurar ' + address }), el('label', {}, 'Preset ', preset));
+          if (kind === 'Timer') box.append(el('label', {}, 'Base ', base), el('label', {}, 'Tipo ', type));
+          box.append(el('div', { className: 'bar' }, save));
+        }
       }
       if (kind === 'Drum') {
         const address = d.value.trim().toUpperCase();
@@ -524,7 +546,6 @@
       el('h2', { textContent: 'Bloques' }));
     const list = el('div', { className: 'palette' });
     PALETTE.forEach(([kind, text]) => list.append(toolBtn('place:' + kind, text)));
-    SOON.forEach((t) => list.append(el('button', { className: 'btn', disabled: true, title: 'Todav\u00eda no se pueden crear desde ac\u00e1: necesitan configuraci\u00f3n propia en el proyecto.', textContent: t + ' \u2014 pr\u00f3ximamente' })));
     panel.append(list,
       el('div', { className: 'small', textContent: 'Eleg\u00ed un bloque y toc\u00e1 una celda: se coloca primero y despu\u00e9s escrib\u00eds la direcci\u00f3n o expresi\u00f3n (Enter para aplicar). Las letras se pasan solas a may\u00fasculas con %.' }),
       el('h2', { textContent: 'Elemento seleccionado' }));

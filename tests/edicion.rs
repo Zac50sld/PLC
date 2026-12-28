@@ -83,7 +83,7 @@ fn crear_valida_celdas_y_tipos() {
     }).unwrap();
     let cmp_el = elementos(&cmp_mid).into_iter().find(|e| e.row == 1).unwrap();
     assert_eq!((cmp_el.kind, cmp_el.col), (ElementKind::Comparison, 4));
-    assert!(place(&x, 1, 0, "Timer", "%TM1").is_err(), "temporizador aún no se crea");
+    assert!(place(&x, 1, 0, "Timer", "%TM1").is_ok(), "el temporizador ya se puede crear");
     // Ahora se puede colocar primero el bloque sin dirección ni expresión y completarlo después.
     let vacio = place(&x, 1, 0, "NormalContact", "").unwrap();
     assert!(elementos(&vacio).iter().find(|e| e.row == 1).unwrap().descriptor.is_none());
@@ -270,7 +270,7 @@ fn servidor_edita_simula_deshace_y_guarda() {
     let e = l.handle("/api/edit", "op=place&pou=0&rung=0&row=0&col=9&kind=Comparison&expr=%25MW0%20%3E%205");
     assert_eq!(e.status, 400);
     assert!(e.body.contains("ocupada"), "{}", e.body);
-    assert_eq!(l.handle("/api/edit", "op=place&pou=0&rung=0&row=1&col=1&kind=Timer").status, 400);
+    assert_eq!(l.handle("/api/edit", "op=place&pou=0&rung=0&row=1&col=1&kind=Inventado").status, 400);
     assert_eq!(l.handle("/api/edit", "op=volar&pou=0").status, 400);
 
     // Guardar una copia: no toca el original.

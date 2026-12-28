@@ -698,8 +698,13 @@ impl Live {
             }).collect::<Vec<_>>().join(",");
             format!("{{\"a\":{},\"count\":{},\"bits\":[{}]}}", js(&d.address), d.steps_number.unwrap_or(8), bits)
         }).collect::<Vec<_>>().join(",");
+        let timers = self.project.timers.iter().map(|t| {
+            format!("{}:[{},{},{}]", js(&t.address), t.preset.unwrap_or(0), js(t.base.as_deref().unwrap_or("OneSecond")), js(&t.kind))
+        });
+        let counters = self.project.counters.iter().map(|c| format!("{}:[{}]", js(&c.address), c.preset.unwrap_or(0)));
+        let blocks = timers.chain(counters).collect::<Vec<_>>().join(",");
         format!(
-            "{{\"inputs\":[{}],\"outputs\":[{}],\"ain\":[{}],\"aout\":[{}],\"symbols\":{{{}}},\"edit\":{},\"rev\":{},\"pous\":[{}],\"layout\":{{{}}},\"drums\":[{}]}}",
+            "{{\"blocks\":{{{blocks}}},\"inputs\":[{}],\"outputs\":[{}],\"ain\":[{}],\"aout\":[{}],\"symbols\":{{{}}},\"edit\":{},\"rev\":{},\"pous\":[{}],\"layout\":{{{}}},\"drums\":[{}]}}",
             io(&self.inputs),
             io(&self.outputs),
             names(&self.ain),
@@ -886,6 +891,10 @@ fn build_op(q: &HashMap<String, String>) -> Result<edit::Op, String> {
             (0..8).fold(0u8, |mask, step| if g(&format!("b{i}s{step}")) == "1" { mask | (1 << step) } else { mask })
         }).collect();
         return Ok(edit::Op::ConfigureDrum { address: g("addr").to_string(), steps, outputs, masks });
+    }
+    if g("op") == "block_config" {
+        let preset = g("preset").parse().map_err(|_| "preset inválido (0 a 9999)".to_string())?;
+        return Ok(edit::Op::ConfigureBlock { address: g("addr").to_string(), preset, base: g("base").to_string(), kind: g("type").to_string() });
     }
     let pou = n("pou")?;
     Ok(match g("op") {
