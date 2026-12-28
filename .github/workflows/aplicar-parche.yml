@@ -1,0 +1,25 @@
+name: Aplicar parche
+on:
+  push:
+    branches: [ "aplicar-parche" ]
+permissions:
+  contents: write
+jobs:
+  aplicar:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - uses: dtolnay/rust-toolchain@stable
+    - name: Aplicar, probar y subir a main
+      run: |
+        cp cambios.patch /tmp/cambios.patch
+        git checkout -B main origin/main
+        git apply /tmp/cambios.patch
+        cargo test
+        git add src tests
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git commit -m "Crear y configurar temporizadores y contadores desde el editor"
+        git push origin main
